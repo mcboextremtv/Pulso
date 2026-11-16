@@ -4,17 +4,31 @@ export struct TrackItem { id: int, index: int, header: bool, title: string, arti
 export struct LyricLine { text: string, current: bool }
 export struct FolderItem { path: string, name: string, depth: int, count: int }
 export struct PlaylistItem { id: int, name: string, count: int }
+export struct RootItem { path: string, ok: bool }
+export struct CandidateItem { label: string }
 
 component IconButton inherits Rectangle {
     in property <length> size: 40px;
     in property <color> fill: #ffffff14;
     callback clicked;
+    // Todos los botones ocupan 44 px de alto en la fila: el círculo se dibuja centrado en esa caja
+    // y los iconos (hijos) se centran en la misma caja, así comparten una línea central común.
     width: size;
-    height: size;
-    border-radius: size / 2;
-    background: ta.has-hover ? #ffffff2e : fill;
+    height: 44px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: ta.has-hover ? #ffffff2e : root.fill;
+    }
     @children
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea {
+        y: (parent.height - root.size) / 2;
+        width: root.size;
+        height: root.size;
+        clicked => { root.clicked(); }
+    }
 }
 
 component TextButton inherits Rectangle {
@@ -170,6 +184,13 @@ export component MainWindow inherits Window {
     in property <string> tags-path;
     in property <string> tags-status;
     in-out property <bool> settings-open: false;
+    in property <int> library-count: 0;
+    in property <[RootItem]> roots;
+    in-out property <bool> auto-scan: true;
+    in-out property <bool> shuffle: false;
+    in-out property <int> repeat: 0;     // 0 = no repetir, 1 = todo, 2 = una
+    in property <[CandidateItem]> tags-candidates;
+    in property <string> acoustid-status;
     in-out property <string> acoustid-key;
 
     // Diálogos de listas
@@ -217,6 +238,13 @@ export component MainWindow inherits Window {
     callback pick-new(string);
     callback save-acoustid(string);
     callback open-acoustid-page();
+    callback remove-root(string);
+    callback rescan-all();
+    callback toggle-auto-scan();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback identify-track();
+    callback pick-candidate(int);
 
     // Desplaza la lista lo mínimo para que se vea la fila (mide 40 px); si ya se ve, no mueve nada.
     public function ensure-visible(row: int) {
@@ -327,14 +355,6 @@ export component MainWindow inherits Window {
                         Text { text: "Agrupar por artista"; color: #ffffff; font-size: 12px; }
                         grp-ta := TouchArea { clicked => { root.toggle-group(); } }
                     }
-                    Rectangle {
-                        width: 130px;
-                        height: 36px;
-                        border-radius: 8px;
-                        background: open-ta.has-hover ? #3b82f6 : #2f6fe0;
-                        Text { text: "Agregar carpeta"; color: #ffffff; font-size: 13px; }
-                        open-ta := TouchArea { clicked => { root.open-folder(); } }
-                    }
                 }
 
                 // Cabecera de columnas: clic = ordenar; arrastrar el borde = ancho.
@@ -357,7 +377,9 @@ export component MainWindow inherits Window {
                     Splitter { x: 12px + root.eff-title + 10px + root.eff-artist + 2px; height: parent.height; value <=> root.artist-w; min-value: 60px; max-value: max(60px, root.avail - root.eff-title - 60px); released => { root.layout-changed(); } }
                 }
 
-                track-list := ListView {
+                Rectangle {
+                    vertical-stretch: 1;
+                    track-list := ListView {
                     vertical-stretch: 1;
                     for t[i] in root.tracks: Rectangle {
                         height: 40px;
@@ -417,6 +439,18 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                    if root.library-count == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        Text { text: "Tu biblioteca está vacía"; color: #ffffff; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+                        Text { text: "Elige la carpeta donde guardas tu música. Pulso la recordará y buscará canciones nuevas cada vez que lo abras."; color: #9aa0a6; font-size: 13px; wrap: word-wrap; horizontal-alignment: center; }
+                        HorizontalLayout {
+                            alignment: center;
+                            TextButton { label: "Agregar carpeta de música"; primary: true; width: 240px; height: 38px; clicked => { root.open-folder(); } }
                         }
                     }
                 }
@@ -497,13 +531,27 @@ export component MainWindow inherits Window {
                     Text { text: root.now-artist; color: #9aa0a6; font-size: 12px; overflow: elide; }
                 }
 
+                // Las dos columnas de la derecha usan las mismas filas (44 px y 16 px):
+                // los botones quedan a la altura de «Ajustes» y la barra de progreso a la del volumen.
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 6px;
                     HorizontalLayout {
+                        height: 44px;
                         alignment: center;
                         spacing: 14px;
+                        IconButton {
+                            size: 30px;
+                            fill: root.shuffle ? #2f6fe055 : #ffffff14;
+                            clicked => { root.toggle-shuffle(); }
+                            Path {
+                                x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2;
+                                width: 16px; height: 16px; viewbox-width: 18; viewbox-height: 18;
+                                commands: "M 1 4 L 5 4 L 11 14 L 14 14 M 1 14 L 5 14 L 11 4 L 14 4 M 12 1.5 L 15.5 4 L 12 6.5 M 12 11.5 L 15.5 14 L 12 16.5";
+                                stroke: root.shuffle ? #8ab4ff : #c4c7cc; stroke-width: 1.6px; stroke-line-cap: round; stroke-line-join: round;
+                            }
+                        }
                         IconButton {
                             size: 34px;
                             clicked => { root.prev(); }
@@ -529,8 +577,21 @@ export component MainWindow inherits Window {
                             Path { x: (parent.width - 14px) / 2; y: (parent.height - 12px) / 2; width: 11px; height: 12px; viewbox-width: 11; viewbox-height: 12; commands: "M 0 0 L 11 6 L 0 12 Z"; fill: #ffffff; }
                             Rectangle { x: (parent.width - 14px) / 2 + 12px; y: (parent.height - 12px) / 2; width: 2px; height: 12px; background: #ffffff; }
                         }
+                        IconButton {
+                            size: 30px;
+                            fill: root.repeat > 0 ? #2f6fe055 : #ffffff14;
+                            clicked => { root.cycle-repeat(); }
+                            Path {
+                                x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2;
+                                width: 16px; height: 16px; viewbox-width: 18; viewbox-height: 18;
+                                commands: "M 2 8 L 2 6.5 C 2 5 3 4 4.5 4 L 14.5 4 M 12.5 1.5 L 15.5 4 L 12.5 6.5 M 16 10 L 16 11.5 C 16 13 15 14 13.5 14 L 3.5 14 M 5.5 11.5 L 2.5 14 L 5.5 16.5";
+                                stroke: root.repeat > 0 ? #8ab4ff : #c4c7cc; stroke-width: 1.6px; stroke-line-cap: round; stroke-line-join: round;
+                            }
+                            if root.repeat == 2: Text { text: "1"; color: #8ab4ff; font-size: 8px; font-weight: 700; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                        }
                     }
                     HorizontalLayout {
+                        height: 16px;
                         spacing: 10px;
                         Text { text: root.position-text; color: #9aa0a6; font-size: 11px; width: 40px; horizontal-alignment: right; vertical-alignment: center; }
                         Bar { horizontal-stretch: 1; value: root.progress; changed(v) => { root.seek(v); } }
@@ -539,17 +600,18 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    width: 170px;
+                    width: 190px;
                     alignment: center;
                     spacing: 6px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: root.underruns > 0 ? "cortes: \{root.underruns}" : ""; color: #f59e0b; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
-                        TextButton { label: "Ajustes"; width: 70px; height: 26px; clicked => { root.settings-open = true; } }
+                    Rectangle {
+                        height: 44px;
+                        Text { x: 0px; y: (parent.height - self.height) / 2; text: root.underruns > 0 ? "cortes: \{root.underruns}" : ""; color: #f59e0b; font-size: 11px; }
+                        TextButton { x: parent.width - self.width; y: (parent.height - self.height) / 2; label: "Ajustes"; width: 74px; height: 28px; clicked => { root.settings-open = true; } }
                     }
                     HorizontalLayout {
+                        height: 16px;
                         spacing: 8px;
-                        Text { text: "Vol"; color: #9aa0a6; font-size: 11px; vertical-alignment: center; }
+                        Text { text: "Vol"; color: #9aa0a6; font-size: 11px; width: 24px; vertical-alignment: center; }
                         Bar { horizontal-stretch: 1; value: root.volume; changed(v) => { root.volume = v; root.volume-changed(v); } }
                     }
                 }
@@ -557,15 +619,15 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ---- Diálogo: editar etiquetas ----
+    // ---- Diálogo: editar etiquetas e identificar ----
     if root.tags-open: Rectangle {
         width: parent.width;
         height: parent.height;
         background: #000000b8;
         TouchArea { }
         Rectangle {
-            width: 480px;
-            height: 340px;
+            width: 540px;
+            height: min(parent.height - 40px, 560px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: #1a1d24;
@@ -575,10 +637,25 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 Text { text: "Editar etiquetas"; color: #ffffff; font-size: 16px; font-weight: 700; }
                 Text { text: root.tags-path; color: #6b7280; font-size: 11px; overflow: elide; }
-                LineEdit { placeholder-text: "Título"; text <=> root.tags-title; }
+                LineEdit { placeholder-text: "Título"; text <=> root.tags-title; init => { self.focus(); } }
                 LineEdit { placeholder-text: "Artista"; text <=> root.tags-artist; }
                 LineEdit { placeholder-text: "Álbum"; text <=> root.tags-album; }
-                Text { text: root.tags-status; color: #f59e0b; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    TextButton { label: "Identificar canción"; width: 160px; clicked => { root.identify-track(); } }
+                    Text { text: root.tags-status; color: #f59e0b; font-size: 12px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                }
+                if root.tags-candidates.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for c[i] in root.tags-candidates: Rectangle {
+                        height: 34px;
+                        border-radius: 6px;
+                        background: cd-ta.has-hover ? #22304a : #ffffff0a;
+                        Text { x: 10px; width: parent.width - 20px; text: c.label; color: #ffffff; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                        cd-ta := TouchArea { clicked => { root.pick-candidate(i); } }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
                     TextButton { label: "Guardar en el archivo"; primary: true; clicked => { root.save-tags(root.tags-title, root.tags-artist, root.tags-album); } }
@@ -588,43 +665,74 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ---- Diálogo: ajustes de audio ----
+    // ---- Diálogo: ajustes ----
     if root.settings-open: Rectangle {
         width: parent.width;
         height: parent.height;
         background: #000000b8;
         TouchArea { }
         Rectangle {
-            width: 560px;
-            height: 470px;
+            width: 640px;
+            height: min(parent.height - 40px, 680px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: #1a1d24;
             border-radius: 10px;
             VerticalLayout {
                 padding: 20px;
-                spacing: 12px;
-                Text { text: "Ajustes de audio"; color: #ffffff; font-size: 16px; font-weight: 700; }
-                Text { text: "Tamaño del búfer: si oyes cortes en el sonido, sube un nivel. Un búfer mayor aguanta mejor los tirones del equipo, pero la pausa y el volumen tardan un poco más en notarse. Se aplica desde la siguiente canción."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextButton { label: "Pequeño"; primary: root.audio-buffer == 4096; clicked => { root.set-buffer(4096); } }
-                    TextButton { label: "Normal"; primary: root.audio-buffer == 8192; clicked => { root.set-buffer(8192); } }
-                    TextButton { label: "Grande"; primary: root.audio-buffer == 16384; clicked => { root.set-buffer(16384); } }
-                    TextButton { label: "Máximo"; primary: root.audio-buffer == 32768; clicked => { root.set-buffer(32768); } }
+                spacing: 10px;
+                Text { text: "Ajustes"; color: #ffffff; font-size: 16px; font-weight: 700; }
+                set-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: set-scroll.visible-width;
+                        spacing: 10px;
+
+                        Text { text: "Biblioteca"; color: #ffffff; font-size: 14px; font-weight: 700; }
+                        Text { text: "Pulso recuerda estas carpetas y busca cambios en ellas (canciones nuevas, borradas o editadas) para mantener la lista al día."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        if root.roots.length == 0: Text { text: "Aún no hay carpetas."; color: #6b7280; font-size: 12px; }
+                        for r in root.roots: Rectangle {
+                            height: 32px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: r.path; color: r.ok ? #c4c7cc : #f59e0b; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: r.ok ? "" : "no disponible"; color: #f59e0b; font-size: 11px; vertical-alignment: center; }
+                                Rectangle {
+                                    width: 70px;
+                                    TextButton { y: (parent.height - self.height) / 2; label: "Quitar"; height: 26px; clicked => { root.remove-root(r.path); } }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            TextButton { label: "Agregar carpeta…"; primary: true; clicked => { root.open-folder(); } }
+                            TextButton { label: "Actualizar ahora"; clicked => { root.rescan-all(); } }
+                            TextButton { label: root.auto-scan ? "Buscar cambios al abrir: sí" : "Buscar cambios al abrir: no"; clicked => { root.toggle-auto-scan(); } }
+                        }
+
+                        Text { text: "Audio"; color: #ffffff; font-size: 14px; font-weight: 700; }
+                        Text { text: "Tamaño del búfer: si oyes cortes en el sonido, sube un nivel. Un búfer mayor aguanta mejor los tirones del equipo, pero la pausa y el volumen tardan un poco más en notarse. Se aplica desde la siguiente canción."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            TextButton { label: "Pequeño"; primary: root.audio-buffer == 4096; clicked => { root.set-buffer(4096); } }
+                            TextButton { label: "Normal"; primary: root.audio-buffer == 8192; clicked => { root.set-buffer(8192); } }
+                            TextButton { label: "Grande"; primary: root.audio-buffer == 16384; clicked => { root.set-buffer(16384); } }
+                            TextButton { label: "Máximo"; primary: root.audio-buffer == 32768; clicked => { root.set-buffer(32768); } }
+                        }
+                        Text { text: "Búfer actual: \{root.audio-buffer} tramas (unos \{round(root.audio-buffer / 48.0)} ms a 48 kHz). Cortes detectados en esta sesión: \{root.underruns}"; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
+
+                        Text { text: "Identificación de canciones (AcoustID)"; color: #ffffff; font-size: 14px; font-weight: 700; }
+                        Text { text: "Pega aquí tu clave de APLICACIÓN de AcoustID (gratuita, en acoustid.org/new-application). No es la «clave de usuario» que se ve al iniciar sesión. Se usa solo cuando pulsas «Identificar canción» en el lápiz de una fila."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit { placeholder-text: "Clave de aplicación de AcoustID"; text <=> root.acoustid-key; horizontal-stretch: 1; edited(t) => { root.save-acoustid(t); } }
+                            TextButton { label: "Obtener clave"; width: 110px; clicked => { root.open-acoustid-page(); } }
+                        }
+                        Text { text: root.acoustid-status; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
+                    }
                 }
-                Text { text: "Búfer actual: \{root.audio-buffer} tramas (unos \{round(root.audio-buffer / 48.0)} ms a 48 kHz)"; color: #8ab4ff; font-size: 12px; }
-                Text { text: "Cortes de audio detectados en esta sesión: \{root.underruns}"; color: #8ab4ff; font-size: 12px; }
-                Text { text: "Identificación de canciones (AcoustID)"; color: #ffffff; font-size: 13px; font-weight: 600; }
-                Text { text: "Pega aquí tu clave de APLICACIÓN de AcoustID (gratuita: acoustid.org/new-application). No es la «clave de usuario» que se ve al iniciar sesión. Se usará para identificar canciones solo cuando tú lo pidas."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
                 HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit { placeholder-text: "Clave de aplicación de AcoustID"; text <=> root.acoustid-key; horizontal-stretch: 1; }
-                    TextButton { label: "Obtener clave"; width: 110px; clicked => { root.open-acoustid-page(); } }
-                }
-                Rectangle { vertical-stretch: 1; }
-                HorizontalLayout {
-                    TextButton { label: "Cerrar"; width: 90px; clicked => { root.save-acoustid(root.acoustid-key); root.settings-open = false; } }
+                    TextButton { label: "Cerrar"; width: 90px; clicked => { root.settings-open = false; } }
                 }
             }
         }
@@ -647,7 +755,7 @@ export component MainWindow inherits Window {
                 padding: 20px;
                 spacing: 12px;
                 Text { text: root.input-title; color: #ffffff; font-size: 16px; font-weight: 700; }
-                LineEdit { placeholder-text: "Nombre de la lista"; text <=> root.input-text; accepted => { root.input-accepted(root.input-text); } }
+                LineEdit { placeholder-text: "Nombre de la lista"; text <=> root.input-text; init => { self.focus(); } accepted => { root.input-accepted(root.input-text); } }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;

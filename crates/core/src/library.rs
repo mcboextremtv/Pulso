@@ -134,13 +134,19 @@ impl Library {
                  path        TEXT NOT NULL,
                  PRIMARY KEY (playlist_id, path)
              );
-             CREATE INDEX IF NOT EXISTS idx_items_path ON playlist_items(path);",
+             CREATE INDEX IF NOT EXISTS idx_items_path ON playlist_items(path);
+             -- Carpetas de música del usuario (para actualizarlas al abrir y administrarlas)
+             CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);",
         )?;
         Ok(Self { conn })
     }
 
     /// Escanea `root` recursivamente. `progress` recibe el nº de archivos revisados.
     pub fn scan(&mut self, root: &Path, mut progress: impl FnMut(usize)) -> Result<ScanStats> {
+        // Un disco desconectado no debe vaciar la biblioteca: sin carpeta, no se toca nada.
+        if !root.is_dir() {
+            return Err(format!("la carpeta no está disponible: {}", root.display()).into());
+        }
         let files = collect_audio_files(root);
         let mut stats = ScanStats::default();
         let mut seen: HashSet<String> = HashSet::with_capacity(files.len());
@@ -183,9 +189,10 @@ impl Library {
         }
 
         // Elimina lo que ya no existe dentro de esta carpeta.
-        let root_s = root.to_string_lossy().into_owned();
+        // Prefijo exacto con separador: «D:\Música» no debe alcanzar a «D:\Música Vieja».
+        let root_s = with_separator(&root.to_string_lossy());
         let stale: Vec<String> = {
-            let mut q = tx.prepare("SELECT path FROM tracks WHERE path LIKE ?1 || '%'")?;
+            let mut q = tx.prepare("SELECT path FROM tracks WHERE substr(path, 1, length(?1)) = ?1")?;
             let rows = q.query_map([&root_s], |r| r.get::<_, String>(0))?;
             rows.filter_map(|r| r.ok()).filter(|p| !seen.contains(p)).collect()
         };
@@ -280,6 +287,57 @@ impl Library {
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    // ---------------- Carpetas de música ----------------
+
+    pub fn add_root(&self, path: &str) -> Result<()> {
+        let p = path.trim_end_matches(std::path::MAIN_SEPARATOR);
+        self.conn.execute("INSERT OR IGNORE INTO roots (path) VALUES (?1)", [p])?;
+        Ok(())
+    }
+
+    pub fn roots(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM roots ORDER BY path COLLATE NOCASE")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// Quita la carpeta de la biblioteca y sus canciones de la base de datos (los archivos no se
+    /// tocan, y las listas conservan sus rutas). Devuelve cuántas canciones salieron.
+    pub fn remove_root(&mut self, path: &str) -> Result<usize> {
+        let base = path.trim_end_matches(std::path::MAIN_SEPARATOR);
+        let prefix = with_separator(base);
+        let tx = self.conn.transaction()?;
+        let n = tx.execute("DELETE FROM tracks WHERE substr(path, 1, length(?1)) = ?1", [&prefix])?;
+        tx.execute("DELETE FROM roots WHERE path = ?1", [base])?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Bibliotecas creadas con versiones anteriores no recordaban sus carpetas: si hay
+    /// canciones pero ninguna carpeta, se deduce la carpeta común a todas.
+    pub fn ensure_roots(&self) -> Result<()> {
+        if !self.roots()?.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self.conn.prepare("SELECT path FROM tracks")?;
+        let paths: Vec<String> = stmt.query_map([], |r| r.get(0))?.filter_map(|r| r.ok()).collect();
+        let dirs: Vec<PathBuf> = paths.iter().filter_map(|p| Path::new(p).parent().map(Path::to_path_buf)).collect();
+        let Some(first) = dirs.first() else { return Ok(()) };
+        let comps = |d: &PathBuf| -> Vec<OsString> { d.components().map(|c| c.as_os_str().to_owned()).collect() };
+        let mut common = comps(first);
+        for d in &dirs[1..] {
+            let c = comps(d);
+            let n = common.iter().zip(&c).take_while(|(a, b)| a == b).count();
+            common.truncate(n);
+        }
+        // Solo con una carpeta real en común (no la raíz de un disco, ni nada).
+        if common.len() >= 2 {
+            let root: PathBuf = common.iter().collect();
+            self.add_root(&root.to_string_lossy())?;
+        }
+        Ok(())
     }
 
     // ---------------- Listas de reproducción ----------------
@@ -430,6 +488,11 @@ impl Library {
     pub fn count(&self) -> Result<usize> {
         Ok(self.conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get::<_, i64>(0))? as usize)
     }
+}
+
+/// Ruta con el separador final (una sola vez).
+fn with_separator(p: &str) -> String {
+    format!("{}{}", p.trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR)
 }
 
 fn collect_audio_files(root: &Path) -> Vec<PathBuf> {
@@ -601,5 +664,93 @@ mod tests {
 
         lib.delete_playlist(id).unwrap();
         assert!(lib.playlists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn roots_are_safe_and_independent() {
+        let base = std::env::temp_dir().join(format!("pulso-roots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (a, a2) = (base.join("Musica"), base.join("Musica Vieja"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&a2).unwrap();
+        fs::write(a.join("uno.wav"), silent_wav(1)).unwrap();
+        fs::write(a2.join("dos.wav"), silent_wav(1)).unwrap();
+
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.add_root(&a.to_string_lossy()).unwrap();
+        lib.add_root(&a2.to_string_lossy()).unwrap();
+        lib.scan(&a, |_| {}).unwrap();
+        lib.scan(&a2, |_| {}).unwrap();
+        assert_eq!(lib.count().unwrap(), 2);
+
+        // Reescanear «Musica» no debe tocar «Musica Vieja» (prefijo parecido).
+        let s = lib.scan(&a, |_| {}).unwrap();
+        assert_eq!((s.removed, lib.count().unwrap()), (0, 2));
+
+        // Una carpeta que no existe (disco desconectado) no borra nada.
+        let gone = base.join("Disco externo");
+        assert!(lib.scan(&gone, |_| {}).is_err());
+        assert_eq!(lib.count().unwrap(), 2);
+
+        // Quitar una carpeta solo saca sus canciones.
+        assert_eq!(lib.remove_root(&a.to_string_lossy()).unwrap(), 1);
+        assert_eq!(lib.roots().unwrap(), vec![a2.to_string_lossy().into_owned()]);
+        assert_eq!(lib.search("", 10).unwrap()[0].title, "dos");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn infers_roots_for_old_libraries() {
+        let lib = Library::open_in_memory().unwrap();
+        let native = |s: &str| {
+            s.split('/')
+                .filter(|x| !x.is_empty())
+                .fold(PathBuf::from(std::path::MAIN_SEPARATOR_STR), |acc, x| acc.join(x))
+                .to_string_lossy()
+                .into_owned()
+        };
+        for p in ["/datos/musica/rock/a.mp3", "/datos/musica/pop/b.mp3"] {
+            lib.conn
+                .execute(
+                    "INSERT INTO tracks (path,title,artist,album,duration_ms,mtime) VALUES (?1,'t','','',1000,0)",
+                    params![native(p)],
+                )
+                .unwrap();
+        }
+        lib.ensure_roots().unwrap();
+        assert_eq!(lib.roots().unwrap(), vec![native("/datos/musica")]);
+        lib.ensure_roots().unwrap(); // no duplica
+        assert_eq!(lib.roots().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn playlists_handle_thousands_of_tracks_repeatedly() {
+        let mut lib = Library::open_in_memory().unwrap();
+        {
+            let tx = lib.conn.unchecked_transaction().unwrap();
+            for i in 0..5000 {
+                tx.execute(
+                    "INSERT INTO tracks (path,title,artist,album,duration_ms,mtime) VALUES (?1,?2,'','',1000,0)",
+                    params![format!("/m/{i:05}.mp3"), format!("t{i}")],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let all: Vec<String> = lib.search("", 100_000).unwrap().into_iter().map(|t| t.path).collect();
+        assert_eq!(all.len(), 5000);
+
+        let t0 = std::time::Instant::now();
+        let a = lib.create_playlist("Todo").unwrap();
+        assert_eq!(lib.add_to_playlist(a, &all).unwrap(), 5000);
+        assert_eq!(lib.add_to_playlist(a, &all).unwrap(), 0); // repetir la acción no duplica ni falla
+        // Una segunda lista con las mismas canciones también funciona.
+        let b = lib.create_playlist("Otra").unwrap();
+        assert_eq!(lib.add_to_playlist(b, &all).unwrap(), 5000);
+        let counts: Vec<usize> = lib.playlists().unwrap().iter().map(|l| l.count).collect();
+        assert_eq!(counts, vec![5000, 5000]);
+        let q = TrackQuery { text: "", folder_prefix: "", playlist: Some(a), sort_col: "", desc: false, group_by_artist: false, limit: 100_000 };
+        assert_eq!(lib.query_tracks(&q).unwrap().len(), 5000);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "demasiado lento: {:?}", t0.elapsed());
     }
 }

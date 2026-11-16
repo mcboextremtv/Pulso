@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 use pulso_core::{
+    identify,
     library::{Library, Track, TrackQuery},
     lyrics, paths,
     player::{PlayState, Player},
@@ -32,6 +33,17 @@ struct State {
     playlist: i64,
     /// Canciones a añadir cuando se elija una lista en el diálogo
     pending_paths: Vec<String>,
+    shuffle: bool,
+    /// 0 = no repetir, 1 = repetir todo, 2 = repetir una
+    repeat: u8,
+    /// Orden aleatorio vigente (índices de `view`), posición actual y a qué versión de la lista corresponde
+    order: Vec<usize>,
+    order_pos: usize,
+    order_gen: u64,
+    view_gen: u64,
+    rng: u64,
+    /// Resultados de «Identificar canción» del diálogo de etiquetas
+    candidates: Vec<identify::Candidate>,
     input: InputKind,
     /// Pistas en el orden de la lista (sin las filas de grupo).
     view: Vec<Track>,
@@ -86,6 +98,9 @@ fn save_settings(ui: &MainWindow) {
         audio_buffer: ui.get_audio_buffer().max(1024) as u32,
         sidebar_mode: ui.get_sidebar_mode().to_string(),
         acoustid_key: ui.get_acoustid_key().to_string(),
+        auto_scan: ui.get_auto_scan(),
+        shuffle: ui.get_shuffle(),
+        repeat: ui.get_repeat().clamp(0, 2) as u8,
     };
     let _ = s.save();
 }
@@ -180,6 +195,7 @@ fn refresh_view(ui: Weak<MainWindow>, st: Shared) {
                 let mut g = st2.lock().unwrap();
                 g.view = tracks;
                 g.ui_rows = rows;
+                g.view_gen += 1;
             }
             ui.set_tracks(model(items));
             if n == 0 && (playlist.is_some() || ui.get_status_text().is_empty()) {
@@ -224,6 +240,7 @@ fn refresh_folders(ui: Weak<MainWindow>) {
             .and_then(|lib| Ok((lib.count()?, lib.folder_tree()?)))
             .unwrap_or((0, vec![]));
         let _ = ui.upgrade_in_event_loop(move |ui| {
+            ui.set_library_count(total as i32);
             let mut items = vec![FolderItem {
                 path: "".into(),
                 name: "Todas las canciones".into(),
@@ -241,10 +258,34 @@ fn refresh_folders(ui: Weak<MainWindow>) {
     });
 }
 
+/// Carpetas de música para la ventana de Ajustes (con aviso si alguna no está disponible).
+fn refresh_roots(ui: Weak<MainWindow>) {
+    thread::spawn(move || {
+        let roots = Library::open(&paths::db_path()).and_then(|lib| lib.roots()).unwrap_or_default();
+        let _ = ui.upgrade_in_event_loop(move |ui| {
+            let items: Vec<RootItem> = roots
+                .into_iter()
+                .map(|r| RootItem { ok: Path::new(&r).is_dir(), path: r.into() })
+                .collect();
+            ui.set_roots(model(items));
+        });
+    });
+}
+
+/// Recarga todo lo que depende de lo que hay en la biblioteca.
+fn refresh_all(ui: Weak<MainWindow>, st: Shared) {
+    refresh_folders(ui.clone());
+    refresh_playlists(ui.clone());
+    refresh_roots(ui.clone());
+    refresh_view(ui, st);
+}
+
+/// Agrega una carpeta a la biblioteca (se recuerda) y la escanea.
 fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
     thread::spawn(move || {
         let w = ui.clone();
         let result = Library::open(&paths::db_path()).and_then(|mut lib| {
+            lib.add_root(&root.to_string_lossy())?;
             lib.scan(&root, |n| {
                 if n % 25 == 0 {
                     let _ = w.upgrade_in_event_loop(move |ui| {
@@ -260,10 +301,64 @@ fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
             ),
             Err(e) => format!("Error al escanear: {e}"),
         };
-        let _ = ui.upgrade_in_event_loop(move |ui| ui.set_status_text(msg.into()));
-        refresh_folders(ui.clone());
-        refresh_playlists(ui.clone());
-        refresh_view(ui, st);
+        say(ui.clone(), msg);
+        refresh_all(ui, st);
+    });
+}
+
+/// Busca cambios en todas las carpetas recordadas (solo relee lo que cambió).
+/// Las carpetas que no están disponibles (disco desconectado) se saltan sin borrar nada.
+fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
+    thread::spawn(move || {
+        let roots = match Library::open(&paths::db_path()).and_then(|lib| {
+            lib.ensure_roots()?;
+            lib.roots()
+        }) {
+            Ok(r) if !r.is_empty() => r,
+            _ => {
+                if manual {
+                    say(ui, "No hay carpetas en la biblioteca: agrega una primero.".into());
+                }
+                return;
+            }
+        };
+        say(ui.clone(), "Buscando cambios en tu música…".into());
+        let (mut changed, mut unavailable, mut added, mut removed) = (false, 0, 0, 0);
+        for root in &roots {
+            let path = PathBuf::from(root);
+            if !path.is_dir() {
+                unavailable += 1;
+                continue;
+            }
+            let w = ui.clone();
+            if let Ok(s) = Library::open(&paths::db_path()).and_then(|mut lib| {
+                lib.scan(&path, |n| {
+                    if n % 200 == 0 {
+                        let _ = w.upgrade_in_event_loop(move |ui| {
+                            ui.set_status_text(format!("Buscando cambios… {n} archivos revisados").into())
+                        });
+                    }
+                })
+            }) {
+                added += s.added_or_updated;
+                removed += s.removed;
+                changed |= s.added_or_updated + s.removed > 0;
+            }
+        }
+        let note = if unavailable > 0 { format!(" ({unavailable} carpeta(s) no disponible(s))") } else { String::new() };
+        let msg = if changed {
+            format!("Biblioteca actualizada: {added} nuevas o cambiadas, {removed} eliminadas.{note}")
+        } else if manual || unavailable > 0 {
+            format!("La biblioteca ya estaba al día.{note}")
+        } else {
+            String::new()
+        };
+        say(ui.clone(), msg);
+        if changed {
+            refresh_all(ui, st);
+        } else {
+            refresh_roots(ui);
+        }
     });
 }
 
@@ -409,17 +504,91 @@ fn play_at(ui: &MainWindow, st: &Shared, player: &PlayerRef, idx: usize) {
     });
 }
 
-fn step(ui: &MainWindow, st: &Shared, player: &PlayerRef, delta: i64) {
-    let target = {
-        let g = st.lock().unwrap();
-        g.view
-            .iter()
-            .position(|t| Some(t.id) == cur_id(&g))
-            .map(|i| i as i64 + delta)
-            .filter(|i| *i >= 0 && (*i as usize) < g.view.len())
-    };
+fn rng_next(state: &mut u64) -> u64 {
+    if *state == 0 {
+        *state = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E3779B97F4A7C15)
+            | 1;
+    }
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+fn new_order(len: usize, rng: &mut u64) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..len).collect();
+    for i in (1..len).rev() {
+        v.swap(i, (rng_next(rng) % (i as u64 + 1)) as usize);
+    }
+    v
+}
+
+/// Qué pista toca después (`delta` = 1) o antes (`delta` = -1).
+/// `auto` = la pista terminó sola (con «repetir una» se vuelve a tocar la misma).
+fn pick_next(g: &mut State, delta: i64, auto: bool) -> Option<usize> {
+    let len = g.view.len();
+    if len == 0 {
+        return None;
+    }
+    let cur = g.view.iter().position(|t| Some(t.id) == cur_id(g));
+    if auto && g.repeat == 2 {
+        return cur.or(Some(0));
+    }
+    if !g.shuffle {
+        let next = match cur {
+            Some(c) => c as i64 + delta,
+            None => if delta > 0 { 0 } else { -1 },
+        };
+        return if (0..len as i64).contains(&next) {
+            Some(next as usize)
+        } else if g.repeat == 1 {
+            Some(if delta > 0 { 0 } else { len - 1 })
+        } else {
+            None
+        };
+    }
+    // Aleatorio: se sigue un orden mezclado que empieza en la pista actual y se rehace
+    // si la lista cambió o si el usuario saltó a otra pista.
+    let valid = g.order_gen == g.view_gen
+        && g.order.len() == len
+        && cur.map_or(true, |c| g.order.get(g.order_pos) == Some(&c));
+    if !valid {
+        let mut order = new_order(len, &mut g.rng);
+        g.order_pos = usize::MAX; // «todavía no se ha tocado ninguna»
+        if let Some(c) = cur {
+            if let Some(i) = order.iter().position(|&x| x == c) {
+                order.swap(0, i);
+                g.order_pos = 0;
+            }
+        }
+        g.order = order;
+        g.order_gen = g.view_gen;
+    }
+    let np = if delta > 0 { g.order_pos.wrapping_add(1) } else { g.order_pos.wrapping_sub(1) };
+    if np < len {
+        g.order_pos = np;
+        return Some(g.order[np]);
+    }
+    if g.repeat == 1 {
+        let last = g.order.last().copied();
+        let mut order = new_order(len, &mut g.rng);
+        if len > 1 && delta > 0 && order.first().copied() == last {
+            order.swap(0, 1); // que la misma no suene dos veces seguidas al reiniciar el ciclo
+        }
+        g.order = order;
+        g.order_pos = if delta > 0 { 0 } else { len - 1 };
+        return Some(g.order[g.order_pos]);
+    }
+    None
+}
+
+fn step(ui: &MainWindow, st: &Shared, player: &PlayerRef, delta: i64, auto: bool) {
+    let target = pick_next(&mut st.lock().unwrap(), delta, auto);
     if let Some(i) = target {
-        play_at(ui, st, player, i as usize);
+        play_at(ui, st, player, i);
     }
 }
 
@@ -475,7 +644,15 @@ fn main() {
 
     ui.set_sidebar_mode(cfg.sidebar_mode.clone().into());
     ui.set_acoustid_key(cfg.acoustid_key.clone().into());
+    ui.set_acoustid_status(
+        if cfg.acoustid_key.is_empty() { "Aún no hay clave. Se guarda sola al escribir o pegar." } else { "Clave guardada." }.into(),
+    );
+    ui.set_auto_scan(cfg.auto_scan);
+    ui.set_shuffle(cfg.shuffle);
+    ui.set_repeat(cfg.repeat as i32);
     let st: Shared = Arc::new(Mutex::new(State {
+        shuffle: cfg.shuffle,
+        repeat: cfg.repeat,
         mode: cfg.sidebar_mode.clone(),
         playlist: -1,
         last_lyric: -2,
@@ -601,7 +778,7 @@ fn main() {
         let (w, st, p) = (ui.as_weak(), st.clone(), player.clone());
         move || {
             if let Some(ui) = w.upgrade() {
-                step(&ui, &st, &p, 1);
+                step(&ui, &st, &p, 1, false);
             }
         }
     });
@@ -609,7 +786,7 @@ fn main() {
         let (w, st, p) = (ui.as_weak(), st.clone(), player.clone());
         move || {
             if let Some(ui) = w.upgrade() {
-                step(&ui, &st, &p, -1);
+                step(&ui, &st, &p, -1, false);
             }
         }
     });
@@ -828,12 +1005,124 @@ fn main() {
         let w = ui.as_weak();
         move |key| {
             let Some(ui) = w.upgrade() else { return };
+            // Solo letras y números; los espacios o saltos de línea al pegar se descartan.
             let clean: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-            ui.set_acoustid_key(clean.into());
+            if clean != key.as_str() {
+                ui.set_acoustid_key(clean.clone().into()); // solo si cambió, para no mover el cursor al escribir
+            }
+            ui.set_acoustid_status(
+                if clean.is_empty() { "Sin clave. Se guarda sola al escribir o pegar." } else { "Clave guardada automáticamente." }
+                    .into(),
+            );
             save_settings(&ui);
         }
     });
     ui.on_open_acoustid_page(|| open_url("https://acoustid.org/new-application"));
+
+    // ---- Carpetas de música y actualización ----
+    ui.on_remove_root({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move |path| {
+            let path = path.to_string();
+            let (weak, st) = (w.clone(), st.clone());
+            thread::spawn(move || {
+                let msg = match Library::open(&paths::db_path()).and_then(|mut lib| lib.remove_root(&path)) {
+                    Ok(n) => format!("Carpeta quitada de la biblioteca ({n} canciones). Tus archivos no se tocaron."),
+                    Err(e) => format!("No se pudo quitar la carpeta: {e}"),
+                };
+                say(weak.clone(), msg);
+                refresh_all(weak, st);
+            });
+        }
+    });
+    ui.on_rescan_all({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || rescan_all(w.clone(), st.clone(), true)
+    });
+    ui.on_toggle_auto_scan({
+        let w = ui.as_weak();
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            ui.set_auto_scan(!ui.get_auto_scan());
+            save_settings(&ui);
+        }
+    });
+
+    // ---- Aleatorio y repetir ----
+    ui.on_toggle_shuffle({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let on = !ui.get_shuffle();
+            ui.set_shuffle(on);
+            {
+                let mut g = st.lock().unwrap();
+                g.shuffle = on;
+                g.order_gen = u64::MAX; // fuerza un orden nuevo
+            }
+            save_settings(&ui);
+        }
+    });
+    ui.on_cycle_repeat({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let next = (ui.get_repeat() + 1) % 3;
+            ui.set_repeat(next);
+            st.lock().unwrap().repeat = next as u8;
+            save_settings(&ui);
+        }
+    });
+
+    // ---- Identificar canción (AcoustID) ----
+    ui.on_identify_track({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let key = ui.get_acoustid_key().to_string();
+            let Some(tr) = st.lock().unwrap().tags_track.clone() else { return };
+            if key.trim().is_empty() {
+                ui.set_tags_status("Primero pega tu clave de AcoustID en Ajustes.".into());
+                return;
+            }
+            ui.set_tags_candidates(model(vec![]));
+            ui.set_tags_status("Identificando… puede tardar unos segundos.".into());
+            let (weak, st) = (w.clone(), st.clone());
+            thread::spawn(move || {
+                let res = identify::identify(Path::new(&tr.path), &key, (tr.duration_ms / 1000) as u32);
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    // Si el usuario cerró el diálogo o abrió otra pista, se descarta el resultado.
+                    if st.lock().unwrap().tags_track.as_ref().map(|t| t.id) != Some(tr.id) || !ui.get_tags_open() {
+                        return;
+                    }
+                    match res {
+                        Ok(list) if list.is_empty() => {
+                            ui.set_tags_status("No se encontró ninguna coincidencia para esta canción.".into())
+                        }
+                        Ok(list) => {
+                            let labels: Vec<CandidateItem> =
+                                list.iter().map(|c| CandidateItem { label: c.label().into() }).collect();
+                            st.lock().unwrap().candidates = list;
+                            ui.set_tags_candidates(model(labels));
+                            ui.set_tags_status("Elige la que corresponde; luego revisa y guarda.".into());
+                        }
+                        Err(e) => ui.set_tags_status(format!("No se pudo identificar: {e}").into()),
+                    }
+                });
+            });
+        }
+    });
+    ui.on_pick_candidate({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move |i| {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(c) = st.lock().unwrap().candidates.get(i.max(0) as usize).cloned() else { return };
+            ui.set_tags_title(c.title.into());
+            ui.set_tags_artist(c.artist.into());
+            ui.set_tags_album(c.album.into());
+            ui.set_tags_status("Revisa los datos y pulsa «Guardar en el archivo».".into());
+        }
+    });
 
     // ---- Editor de letras ----
     ui.on_edit_lyrics({
@@ -919,8 +1208,13 @@ fn main() {
             ui.set_tags_album(tr.album.clone().into());
             ui.set_tags_path(tr.path.clone().into());
             ui.set_tags_status("Los cambios se escriben dentro del archivo de música.".into());
+            ui.set_tags_candidates(model(vec![]));
             ui.set_tags_open(true);
-            st.lock().unwrap().tags_track = Some(tr);
+            {
+                let mut g = st.lock().unwrap();
+                g.tags_track = Some(tr);
+                g.candidates.clear();
+            }
         }
     });
     ui.on_save_tags({
@@ -1008,14 +1302,18 @@ fn main() {
                 }
             }
             if p.take_finished() {
-                step(&ui, &st, &p, 1);
+                step(&ui, &st, &p, 1, true);
             }
         }
     });
 
     refresh_folders(ui.as_weak());
     refresh_playlists(ui.as_weak());
+    refresh_roots(ui.as_weak());
     refresh_view(ui.as_weak(), st.clone());
+    if cfg.auto_scan {
+        rescan_all(ui.as_weak(), st.clone(), false); // en segundo plano; solo relee lo que cambió
+    }
 
     if bench {
         slint::Timer::single_shot(Duration::from_millis(0), move || {
@@ -1023,4 +1321,93 @@ fn main() {
         });
     }
     ui.run().expect("error en la interfaz");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(n: usize) -> State {
+        let view = (0..n)
+            .map(|i| Track {
+                id: i as i64 + 1,
+                path: format!("/{i}"),
+                title: format!("t{i}"),
+                artist: String::new(),
+                album: String::new(),
+                duration_ms: 1000,
+            })
+            .collect();
+        State { view, rng: 987654321, view_gen: 1, ..Default::default() }
+    }
+
+    /// Avanza como lo hace la aplicación: pide la siguiente y la marca como actual.
+    fn go(g: &mut State, delta: i64, auto: bool) -> Option<usize> {
+        let i = pick_next(g, delta, auto)?;
+        g.current = Some(g.view[i].clone());
+        Some(i)
+    }
+
+    #[test]
+    fn sequential_order_and_repeat_all() {
+        let mut g = state(3);
+        assert_eq!(go(&mut g, 1, false), Some(0)); // sin pista actual: empieza por la primera
+        assert_eq!(go(&mut g, 1, false), Some(1));
+        assert_eq!(go(&mut g, -1, false), Some(0));
+        assert_eq!(go(&mut g, -1, false), None); // antes de la primera, sin repetir
+        g.current = Some(g.view[2].clone());
+        assert_eq!(go(&mut g, 1, false), None); // fin de la lista
+        g.repeat = 1;
+        assert_eq!(go(&mut g, 1, false), Some(0)); // repetir todo: da la vuelta
+        assert_eq!(go(&mut g, -1, false), Some(2));
+    }
+
+    #[test]
+    fn repeat_one_only_applies_when_track_ends() {
+        let mut g = state(3);
+        g.repeat = 2;
+        g.current = Some(g.view[1].clone());
+        assert_eq!(go(&mut g, 1, true), Some(1)); // terminó sola: se repite
+        assert_eq!(go(&mut g, 1, false), Some(2)); // el botón «siguiente» sí avanza
+    }
+
+    #[test]
+    fn shuffle_plays_each_track_once_per_cycle() {
+        let mut g = state(8);
+        g.shuffle = true;
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(go(&mut g, 1, true).unwrap());
+        }
+        let mut sorted = seen.clone();
+        sorted.sort();
+        assert_eq!(sorted, (0..8).collect::<Vec<_>>(), "cada canción exactamente una vez: {seen:?}");
+        assert_eq!(go(&mut g, 1, true), None); // sin repetir, termina el ciclo
+
+        g.repeat = 1;
+        let first_of_next_cycle = go(&mut g, 1, true).unwrap();
+        assert_ne!(Some(first_of_next_cycle), seen.last().copied(), "no repite la misma dos veces seguidas");
+    }
+
+    #[test]
+    fn shuffle_previous_goes_back_and_survives_list_changes() {
+        let mut g = state(6);
+        g.shuffle = true;
+        let a = go(&mut g, 1, false).unwrap();
+        let b = go(&mut g, 1, false).unwrap();
+        let c = go(&mut g, 1, false).unwrap();
+        assert_eq!(go(&mut g, -1, false), Some(b));
+        assert_eq!(go(&mut g, -1, false), Some(a));
+        assert_eq!(go(&mut g, 1, false), Some(b));
+        let _ = c;
+        // La lista cambia (otra búsqueda): se rehace el orden empezando por la pista actual.
+        g.view = g.view[..4].to_vec();
+        g.view_gen += 1;
+        g.current = Some(g.view[2].clone());
+        let n = go(&mut g, 1, false).unwrap();
+        assert!(n < 4 && n != 2);
+        // Un salto manual a otra pista también reorganiza sin repetir la que acaba de sonar.
+        g.current = Some(g.view[0].clone());
+        assert_ne!(go(&mut g, 1, false), Some(0));
+    }
 }

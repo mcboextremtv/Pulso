@@ -5,7 +5,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test -p pulso-core
+      - run: cargo test --workspace
       - run: cargo build --release -p pulso
       - uses: actions/upload-artifact@v4
         with:

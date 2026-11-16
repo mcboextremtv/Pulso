@@ -17,6 +17,11 @@ pub struct Settings {
     pub sidebar_mode: String,
     /// Clave de aplicación de AcoustID (la pone cada usuario)
     pub acoustid_key: String,
+    /// Buscar cambios en las carpetas de música al abrir el reproductor
+    pub auto_scan: bool,
+    pub shuffle: bool,
+    /// 0 = no repetir, 1 = repetir todo, 2 = repetir una
+    pub repeat: u8,
 }
 
 impl Default for Settings {
@@ -32,6 +37,9 @@ impl Default for Settings {
             audio_buffer: DEFAULT_BUFFER_FRAMES,
             sidebar_mode: "folders".into(),
             acoustid_key: String::new(),
+            auto_scan: true,
+            shuffle: false,
+            repeat: 0,
         }
     }
 }
@@ -57,6 +65,9 @@ impl Settings {
                 "acoustid_key" if v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric()) => {
                     s.acoustid_key = v.to_string()
                 }
+                "auto_scan" => s.auto_scan = v != "false",
+                "shuffle" => s.shuffle = v == "true",
+                "repeat" => s.repeat = v.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "audio_buffer" => {
                     s.audio_buffer = v.parse().ok().filter(|n| (1024..=65536).contains(n)).unwrap_or(s.audio_buffer)
                 }
@@ -67,19 +78,27 @@ impl Settings {
     }
 
     pub fn to_text(&self) -> String {
-        format!(
-            "sidebar_w={}\nlyrics_w={}\ntitle_w={}\nartist_w={}\nsort_col={}\nsort_desc={}\ngroup_artist={}\naudio_buffer={}\nsidebar_mode={}\nacoustid_key={}\n",
-            self.sidebar_w.round(),
-            self.lyrics_w.round(),
-            self.title_w.round(),
-            self.artist_w.round(),
-            self.sort_col,
-            self.sort_desc,
-            self.group_artist,
-            self.audio_buffer,
-            self.sidebar_mode,
-            self.acoustid_key
-        )
+        let mut t = String::new();
+        let mut add = |k: &str, v: String| {
+            t.push_str(k);
+            t.push('=');
+            t.push_str(&v);
+            t.push('\n');
+        };
+        add("sidebar_w", self.sidebar_w.round().to_string());
+        add("lyrics_w", self.lyrics_w.round().to_string());
+        add("title_w", self.title_w.round().to_string());
+        add("artist_w", self.artist_w.round().to_string());
+        add("sort_col", self.sort_col.clone());
+        add("sort_desc", self.sort_desc.to_string());
+        add("group_artist", self.group_artist.to_string());
+        add("audio_buffer", self.audio_buffer.to_string());
+        add("sidebar_mode", self.sidebar_mode.clone());
+        add("acoustid_key", self.acoustid_key.clone());
+        add("auto_scan", self.auto_scan.to_string());
+        add("shuffle", self.shuffle.to_string());
+        add("repeat", self.repeat.to_string());
+        t
     }
 
     pub fn load() -> Self {
@@ -99,11 +118,25 @@ mod tests {
 
     #[test]
     fn roundtrip_and_sanitize() {
-        let s = Settings { sidebar_w: 300.0, sidebar_mode: "lists".into(), acoustid_key: "AbC123".into(), sort_col: "artist".into(), sort_desc: true, group_artist: true, audio_buffer: 16384, ..Default::default() };
+        let s = Settings {
+            sidebar_w: 300.0,
+            sidebar_mode: "lists".into(),
+            acoustid_key: "AbC123".into(),
+            sort_col: "artist".into(),
+            sort_desc: true,
+            group_artist: true,
+            audio_buffer: 16384,
+            auto_scan: false,
+            shuffle: true,
+            repeat: 2,
+            ..Default::default()
+        };
         assert_eq!(Settings::parse(&s.to_text()), s);
-        let bad = Settings::parse("sidebar_w=99999\nsort_col=drop table\naudio_buffer=3\nbasura");
+        let bad = Settings::parse("sidebar_w=99999\nsort_col=drop table\naudio_buffer=3\nrepeat=9\nbasura");
         assert_eq!(bad.sidebar_w, 480.0);
         assert_eq!(bad.sort_col, "");
         assert_eq!(bad.audio_buffer, DEFAULT_BUFFER_FRAMES);
+        assert_eq!(bad.repeat, 0);
+        assert!(Settings::default().auto_scan);
     }
 }

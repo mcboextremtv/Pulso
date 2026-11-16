@@ -6,6 +6,15 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Hito 1.5: carpetas recordadas, aleatorio/repetir e identificación
+- **La biblioteca se actualiza sola:** Pulso recuerda tus carpetas de música y, al abrirse, busca en segundo plano canciones nuevas, borradas o editadas (solo relee lo que cambió). En *Ajustes → Biblioteca* se agregan y quitan carpetas, se actualiza a mano y se activa o desactiva la búsqueda al abrir. Una carpeta no disponible (disco desconectado) se salta sin borrar nada. El botón «Agregar carpeta» ya no está siempre en pantalla: aparece solo con la biblioteca vacía y en Ajustes.
+- **Aleatorio y repetir** (nada, todo, una) junto a los controles; se recuerdan al reabrir.
+- **Identificar canción** (lápiz de la fila → «Identificar canción»): calcula la huella de sonido (Chromaprint) y consulta AcoustID con tu clave de aplicación; eliges la coincidencia y se rellenan título, artista y álbum para guardarlos en el archivo.
+- **Ajustes:** la clave de AcoustID se guarda sola al escribir o pegar y lo indica. Los campos de texto reciben el teclado al abrir los diálogos.
+- Barras de progreso y volumen alineadas; los botones de control comparten línea central.
+- Corregido: reescanear una carpeta podía quitar de la biblioteca las de nombre parecido (p. ej. «Música» y «Música Vieja»).
+- `docs/firma-y-distribucion.md`: cómo publicar versiones y reducir los avisos de Windows. `LICENSE` (GPL-3.0) incluida.
+
 ## Hito 1.4: listas de reproducción, logo y clave de AcoustID
 - **Listas tipo iTunes:** pestañas *Carpetas* / *Listas* en la barra lateral; tú eliges cómo navegar. En *Listas*: *Nueva lista*, *Renombrar*, *Eliminar* (no borra canciones). El botón **+** de cada fila abre «añadir a…» (lista existente o nueva); **Añadir todas a una lista** añade de una vez lo que estás viendo (una carpeta, o los resultados de una búsqueda). Dentro de una lista el botón es **−** (quitar de la lista). Las listas se enlazan por ruta de archivo: si un disco se desconecta y reaparece, sus canciones vuelven a la lista. No admiten canciones repetidas.
 - **Logo e icono:** `assets/` trae `icon.svg`, `icon-*.png`, `icon.ico` y `favicon.ico`/`favicon.svg` (para la página del repositorio). El icono se incrusta en el `.exe` y se usa en la ventana.
