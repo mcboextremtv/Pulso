@@ -1,5 +1,5 @@
 //! Ajustes del usuario en un archivo de texto sencillo (clave=valor), en la carpeta de datos.
-use crate::{paths, player::DEFAULT_BUFFER_FRAMES};
+use crate::{paths, player::DEFAULT_BUFFER_FRAMES, window::Rect};
 use std::{fs, io};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +22,12 @@ pub struct Settings {
     pub shuffle: bool,
     /// 0 = no repetir, 1 = repetir todo, 2 = repetir una
     pub repeat: u8,
+    /// Última posición y tamaño de la ventana (píxeles físicos); `win_w` = 0 → no hay datos
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+    pub win_max: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +46,11 @@ impl Default for Settings {
             auto_scan: true,
             shuffle: false,
             repeat: 0,
+            win_x: 0,
+            win_y: 0,
+            win_w: 0,
+            win_h: 0,
+            win_max: false,
         }
     }
 }
@@ -68,6 +79,11 @@ impl Settings {
                 "auto_scan" => s.auto_scan = v != "false",
                 "shuffle" => s.shuffle = v == "true",
                 "repeat" => s.repeat = v.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
+                "win_x" => s.win_x = v.parse::<i32>().unwrap_or(0).clamp(-32000, 32000),
+                "win_y" => s.win_y = v.parse::<i32>().unwrap_or(0).clamp(-32000, 32000),
+                "win_w" => s.win_w = v.parse::<i32>().unwrap_or(0).clamp(0, 20000),
+                "win_h" => s.win_h = v.parse::<i32>().unwrap_or(0).clamp(0, 20000),
+                "win_max" => s.win_max = v == "true",
                 "audio_buffer" => {
                     s.audio_buffer = v.parse().ok().filter(|n| (1024..=65536).contains(n)).unwrap_or(s.audio_buffer)
                 }
@@ -98,6 +114,11 @@ impl Settings {
         add("auto_scan", self.auto_scan.to_string());
         add("shuffle", self.shuffle.to_string());
         add("repeat", self.repeat.to_string());
+        add("win_x", self.win_x.to_string());
+        add("win_y", self.win_y.to_string());
+        add("win_w", self.win_w.to_string());
+        add("win_h", self.win_h.to_string());
+        add("win_max", self.win_max.to_string());
         t
     }
 
@@ -107,8 +128,21 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Escribe a un archivo temporal y lo renombra: un corte a mitad de escritura no deja el archivo roto.
     pub fn save(&self) -> io::Result<()> {
-        fs::write(paths::data_dir().join("settings.txt"), self.to_text())
+        let dir = paths::data_dir();
+        let (tmp, dst) = (dir.join("settings.txt.tmp"), dir.join("settings.txt"));
+        fs::write(&tmp, self.to_text())?;
+        fs::rename(&tmp, &dst).or_else(|_| {
+            // En Windows renombrar sobre un archivo existente puede fallar: se reemplaza.
+            let _ = fs::remove_file(&dst);
+            fs::rename(&tmp, &dst)
+        })
+    }
+
+    /// Posición y tamaño guardados de la ventana, si los hay.
+    pub fn window_rect(&self) -> Option<Rect> {
+        (self.win_w > 0 && self.win_h > 0).then_some(Rect { x: self.win_x, y: self.win_y, w: self.win_w, h: self.win_h })
     }
 }
 
@@ -129,8 +163,15 @@ mod tests {
             auto_scan: false,
             shuffle: true,
             repeat: 2,
+            win_x: -1500,
+            win_y: 60,
+            win_w: 1200,
+            win_h: 700,
+            win_max: true,
             ..Default::default()
         };
+        assert_eq!(s.window_rect(), Some(Rect { x: -1500, y: 60, w: 1200, h: 700 }));
+        assert_eq!(Settings::default().window_rect(), None);
         assert_eq!(Settings::parse(&s.to_text()), s);
         let bad = Settings::parse("sidebar_w=99999\nsort_col=drop table\naudio_buffer=3\nrepeat=9\nbasura");
         assert_eq!(bad.sidebar_w, 480.0);

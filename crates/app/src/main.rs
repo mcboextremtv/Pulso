@@ -2,17 +2,23 @@
 
 slint::include_modules!();
 
+mod help;
+
 use pulso_core::{
     identify,
-    library::{Library, Track, TrackQuery},
-    lyrics, paths,
+    library::{Library, ScanStats, Track, TrackQuery},
+    log, lyrics, musicbrainz, paths,
     player::{PlayState, Player},
     settings::Settings,
+    sys, window,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -44,6 +50,14 @@ struct State {
     rng: u64,
     /// Resultados de «Identificar canción» del diálogo de etiquetas
     candidates: Vec<identify::Candidate>,
+    /// Datos para Ayuda → Acerca de y diagnóstico
+    startup_ms: u128,
+    view_ms: u128,
+    view_count: usize,
+    last_scan: String,
+    renderer: String,
+    /// Qué se está confirmando en el diálogo de confirmación
+    confirm: ConfirmKind,
     input: InputKind,
     /// Pistas en el orden de la lista (sin las filas de grupo).
     view: Vec<Track>,
@@ -69,6 +83,28 @@ struct State {
 type Shared = Arc<Mutex<State>>;
 type PlayerRef = Arc<Player>;
 
+/// Un fallo (pánico) en un hilo secundario no debe inutilizar la ventana: si un cerrojo quedó
+/// «envenenado», se sigue usando el dato en lugar de cerrar el programa.
+trait LockExt<T> {
+    fn lock_safe(&self) -> MutexGuard<'_, T>;
+}
+impl<T> LockExt<T> for Mutex<T> {
+    fn lock_safe(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Número de la última recarga de la lista pedida: los resultados de recargas anteriores se descartan.
+static REFRESH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default, Clone, PartialEq)]
+enum ConfirmKind {
+    #[default]
+    None,
+    DeleteList,
+    RemoveRoot(String),
+}
+
 fn cur_id(g: &State) -> Option<i64> {
     g.current.as_ref().map(|t| t.id)
 }
@@ -86,23 +122,59 @@ fn plain_lines(text: &str) -> Vec<LyricLine> {
     text.lines().map(|l| LyricLine { text: l.into(), current: false }).collect()
 }
 
+/// Posición y tamaño actuales de la ventana (si no está maximizada ni minimizada).
+fn current_window_rect(ui: &MainWindow) -> Option<window::Rect> {
+    let w = ui.window();
+    if w.is_maximized() || w.is_minimized() {
+        return None;
+    }
+    let (p, sz) = (w.position(), w.size());
+    (sz.width >= 300 && sz.height >= 300 && p.x > -30000 && p.y > -30000).then_some(window::Rect {
+        x: p.x,
+        y: p.y,
+        w: sz.width as i32,
+        h: sz.height as i32,
+    })
+}
+
 fn save_settings(ui: &MainWindow) {
-    let s = Settings {
-        sidebar_w: ui.get_sidebar_w(),
-        lyrics_w: ui.get_lyrics_w(),
-        title_w: ui.get_title_w(),
-        artist_w: ui.get_artist_w(),
-        sort_col: ui.get_sort_col().to_string(),
-        sort_desc: ui.get_sort_desc(),
-        group_artist: ui.get_group_artist(),
-        audio_buffer: ui.get_audio_buffer().max(1024) as u32,
-        sidebar_mode: ui.get_sidebar_mode().to_string(),
-        acoustid_key: ui.get_acoustid_key().to_string(),
-        auto_scan: ui.get_auto_scan(),
-        shuffle: ui.get_shuffle(),
-        repeat: ui.get_repeat().clamp(0, 2) as u8,
-    };
-    let _ = s.save();
+    // Se parte de lo guardado para conservar lo que no cambia (p. ej. la posición normal de la
+    // ventana mientras está maximizada).
+    let mut s = Settings::load();
+    s.sidebar_w = ui.get_sidebar_w();
+    s.lyrics_w = ui.get_lyrics_w();
+    s.title_w = ui.get_title_w();
+    s.artist_w = ui.get_artist_w();
+    s.sort_col = ui.get_sort_col().to_string();
+    s.sort_desc = ui.get_sort_desc();
+    s.group_artist = ui.get_group_artist();
+    s.audio_buffer = ui.get_audio_buffer().max(1024) as u32;
+    s.sidebar_mode = ui.get_sidebar_mode().to_string();
+    s.acoustid_key = ui.get_acoustid_key().to_string();
+    s.auto_scan = ui.get_auto_scan();
+    s.shuffle = ui.get_shuffle();
+    s.repeat = ui.get_repeat().clamp(0, 2) as u8;
+    if let Some(r) = current_window_rect(ui) {
+        (s.win_x, s.win_y, s.win_w, s.win_h) = (r.x, r.y, r.w, r.h);
+    }
+    s.win_max = ui.window().is_maximized();
+    if let Err(e) = s.save() {
+        log::error(&format!("no se pudieron guardar los ajustes: {e}"));
+    }
+}
+
+/// Coloca la ventana donde estaba, con un tamaño que quepa y siempre a la vista.
+fn apply_window_geometry(ui: &MainWindow, cfg: &Settings) {
+    let scale = sys::system_scale();
+    let default_size = ((1280.0 * scale) as i32, (680.0 * scale) as i32);
+    let (size, pos) = window::place_window(cfg.window_rect(), default_size, sys::screen_info());
+    ui.window().set_size(slint::PhysicalSize::new(size.0 as u32, size.1 as u32));
+    if let Some((x, y)) = pos {
+        ui.window().set_position(slint::PhysicalPosition::new(x, y));
+    }
+    if cfg.win_max {
+        ui.window().set_maximized(true);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -159,10 +231,14 @@ fn build_rows(view: &[Track], group: bool) -> (Vec<TrackItem>, Vec<usize>) {
 }
 
 /// Recarga la lista (búsqueda, carpeta o lista, orden y agrupación) en segundo plano.
+/// Cada llamada lleva un número de secuencia: si llegan varias seguidas (al escribir en el buscador,
+/// por ejemplo), solo se muestra el resultado de la última y ninguno viejo llega tarde.
 fn refresh_view(ui: Weak<MainWindow>, st: Shared) {
+    let seq = REFRESH_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
+        let timer = Instant::now();
         let (query, folder, col, desc, group, playlist) = {
-            let g = st.lock().unwrap();
+            let g = st.lock_safe();
             let in_lists = g.mode == "lists";
             (
                 g.query.clone(),
@@ -187,12 +263,21 @@ fn refresh_view(ui: Weak<MainWindow>, st: Shared) {
                 })
             })
             .unwrap_or_default();
+        let took = timer.elapsed().as_millis();
+        if seq != REFRESH_SEQ.load(Ordering::SeqCst) {
+            return; // ya hay una recarga más reciente
+        }
         let st2 = st.clone();
         let _ = ui.upgrade_in_event_loop(move |ui| {
+            if seq != REFRESH_SEQ.load(Ordering::SeqCst) {
+                return;
+            }
             let (items, rows) = build_rows(&tracks, group);
             let n = tracks.len();
             {
-                let mut g = st2.lock().unwrap();
+                let mut g = st2.lock_safe();
+                g.view_ms = took;
+                g.view_count = n;
                 g.view = tracks;
                 g.ui_rows = rows;
                 g.view_gen += 1;
@@ -280,9 +365,25 @@ fn refresh_all(ui: Weak<MainWindow>, st: Shared) {
     refresh_view(ui, st);
 }
 
+fn secs(ms: u64) -> String {
+    format!("{:.1} s", ms as f64 / 1000.0)
+}
+
+/// Anota en el registro lo que encontró un escaneo y los archivos que no pudo leer.
+fn log_scan(root: &str, s: &ScanStats) {
+    log::info(&format!(
+        "escaneo de {root}: {} nuevas o cambiadas, {} sin cambios, {} eliminadas, {} con error, en {} ms",
+        s.added_or_updated, s.unchanged, s.removed, s.failed, s.millis
+    ));
+    for f in &s.failures {
+        log::error(&format!("no se pudo leer {f}"));
+    }
+}
+
 /// Agrega una carpeta a la biblioteca (se recuerda) y la escanea.
 fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
     thread::spawn(move || {
+        sys::lower_current_thread_priority(); // el escaneo no debe quitarle recursos a la música
         let w = ui.clone();
         let result = Library::open(&paths::db_path()).and_then(|mut lib| {
             lib.add_root(&root.to_string_lossy())?;
@@ -294,13 +395,24 @@ fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
                 }
             })
         });
-        let msg = match result {
-            Ok(s) => format!(
-                "Listo: {} nuevas o actualizadas, {} sin cambios, {} eliminadas, {} con error",
-                s.added_or_updated, s.unchanged, s.removed, s.failed
-            ),
-            Err(e) => format!("Error al escanear: {e}"),
+        let msg = match &result {
+            Ok(s) => {
+                log_scan(&root.to_string_lossy(), s);
+                let errs = if s.failed > 0 { format!(", {} con error (ver registro)", s.failed) } else { String::new() };
+                format!(
+                    "Listo: {} nuevas o actualizadas, {} sin cambios, {} eliminadas{errs} — {}",
+                    s.added_or_updated,
+                    s.unchanged,
+                    s.removed,
+                    secs(s.millis)
+                )
+            }
+            Err(e) => {
+                log::error(&format!("el escaneo de {} falló: {e}", root.display()));
+                format!("Error al escanear: {e}")
+            }
         };
+        st.lock_safe().last_scan = msg.clone();
         say(ui.clone(), msg);
         refresh_all(ui, st);
     });
@@ -310,6 +422,12 @@ fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
 /// Las carpetas que no están disponibles (disco desconectado) se saltan sin borrar nada.
 fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
     thread::spawn(move || {
+        sys::lower_current_thread_priority();
+        if !manual {
+            // Al abrir, primero que la ventana y la música estén listas; el escaneo puede esperar un instante.
+            thread::sleep(Duration::from_millis(800));
+        }
+        let timer = Instant::now();
         let roots = match Library::open(&paths::db_path()).and_then(|lib| {
             lib.ensure_roots()?;
             lib.roots()
@@ -323,15 +441,16 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
             }
         };
         say(ui.clone(), "Buscando cambios en tu música…".into());
-        let (mut changed, mut unavailable, mut added, mut removed) = (false, 0, 0, 0);
+        let (mut unavailable, mut added, mut removed, mut failed, mut checked) = (0, 0, 0, 0, 0);
         for root in &roots {
             let path = PathBuf::from(root);
             if !path.is_dir() {
                 unavailable += 1;
+                log::info(&format!("carpeta no disponible, se omite: {root}"));
                 continue;
             }
             let w = ui.clone();
-            if let Ok(s) = Library::open(&paths::db_path()).and_then(|mut lib| {
+            match Library::open(&paths::db_path()).and_then(|mut lib| {
                 lib.scan(&path, |n| {
                     if n % 200 == 0 {
                         let _ = w.upgrade_in_event_loop(move |ui| {
@@ -340,20 +459,34 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
                     }
                 })
             }) {
-                added += s.added_or_updated;
-                removed += s.removed;
-                changed |= s.added_or_updated + s.removed > 0;
+                Ok(s) => {
+                    log_scan(root, &s);
+                    added += s.added_or_updated;
+                    removed += s.removed;
+                    failed += s.failed;
+                    checked += s.added_or_updated + s.unchanged;
+                }
+                Err(e) => log::error(&format!("el escaneo de {root} falló: {e}")),
             }
         }
-        let note = if unavailable > 0 { format!(" ({unavailable} carpeta(s) no disponible(s))") } else { String::new() };
-        let msg = if changed {
-            format!("Biblioteca actualizada: {added} nuevas o cambiadas, {removed} eliminadas.{note}")
-        } else if manual || unavailable > 0 {
-            format!("La biblioteca ya estaba al día.{note}")
+        let took = timer.elapsed().as_millis() as u64;
+        let changed = added + removed > 0;
+        let mut notes = String::new();
+        if failed > 0 {
+            notes.push_str(&format!(" {failed} archivo(s) no se pudieron leer (ver registro)."));
+        }
+        if unavailable > 0 {
+            notes.push_str(&format!(" {unavailable} carpeta(s) no disponible(s)."));
+        }
+        let summary = if changed {
+            format!("Biblioteca actualizada: {added} nuevas o cambiadas, {removed} eliminadas.{notes} — {}", secs(took))
         } else {
-            String::new()
+            format!("Sin cambios ({checked} canciones revisadas).{notes} — {}", secs(took))
         };
-        say(ui.clone(), msg);
+        log::info(&format!("actualización de la biblioteca: {summary}"));
+        st.lock_safe().last_scan = summary.clone();
+        // Al abrir solo se muestra algo si hubo cambios o problemas; a mano, siempre.
+        say(ui.clone(), if changed || manual || !notes.is_empty() { summary } else { String::new() });
         if changed {
             refresh_all(ui, st);
         } else {
@@ -378,7 +511,7 @@ fn names_for(t: &Track) -> (String, String) {
 /// Muestra `text` como letra de la pista actual (sincronizada o plana).
 fn apply_lyrics_text(ui: &MainWindow, st: &Shared, text: &str) {
     let synced = lyrics::parse_lrc(text);
-    let mut g = st.lock().unwrap();
+    let mut g = st.lock_safe();
     if !synced.is_empty() {
         g.synced = synced;
         g.last_lyric = -2; // el temporizador reconstruye las líneas en el siguiente ciclo
@@ -458,7 +591,7 @@ fn update_lyric_highlight(ui: &MainWindow, g: &mut State, idx: i64) {
 
 fn play_at(ui: &MainWindow, st: &Shared, player: &PlayerRef, idx: usize) {
     let (track, ui_row) = {
-        let g = st.lock().unwrap();
+        let g = st.lock_safe();
         match g.view.get(idx) {
             Some(t) => (t.clone(), g.ui_rows.get(idx).copied()),
             None => return,
@@ -466,7 +599,7 @@ fn play_at(ui: &MainWindow, st: &Shared, player: &PlayerRef, idx: usize) {
     };
     player.play(&track.path);
     {
-        let mut g = st.lock().unwrap();
+        let mut g = st.lock_safe();
         g.current = Some(track.clone());
         g.synced.clear();
         g.last_lyric = -2;
@@ -490,7 +623,7 @@ fn play_at(ui: &MainWindow, st: &Shared, player: &PlayerRef, idx: usize) {
     thread::spawn(move || {
         let res = load_lyrics(&track);
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            if cur_id(&st.lock().unwrap()) != Some(track.id) {
+            if cur_id(&st.lock_safe()) != Some(track.id) {
                 return; // el usuario ya cambió de canción
             }
             match res {
@@ -586,7 +719,7 @@ fn pick_next(g: &mut State, delta: i64, auto: bool) -> Option<usize> {
 }
 
 fn step(ui: &MainWindow, st: &Shared, player: &PlayerRef, delta: i64, auto: bool) {
-    let target = pick_next(&mut st.lock().unwrap(), delta, auto);
+    let target = pick_next(&mut st.lock_safe(), delta, auto);
     if let Some(i) = target {
         play_at(ui, st, player, i);
     }
@@ -604,10 +737,94 @@ fn pick_folder() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Music")))
 }
 
+/// Abre una carpeta en el explorador de archivos.
+fn open_path(path: &Path) {
+    use std::process::Command;
+    #[cfg(windows)]
+    let _ = Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+/// Texto de «Acerca de y diagnóstico»: versión, licencia y lo que midió Pulso en esta sesión.
+fn about_markdown(st: &State, ui: &MainWindow) -> String {
+    let scan = if st.last_scan.is_empty() {
+        "todavía no se ha ejecutado en esta sesión".to_string()
+    } else {
+        st.last_scan.clone()
+    };
+    format!(
+        "# Acerca de Pulso\n\n\
+         - Versión: {version}\n\
+         - Licencia: GNU GPL v3 o posterior (archivo LICENSE)\n\
+         - Proyecto: https://github.com/mcboextremtv/Pulso\n\n\
+         ## Diagnóstico de esta sesión\n\n\
+         - Dibujo: {renderer}\n\
+         - Arranque: la ventana estuvo lista en {startup} ms\n\
+         - Biblioteca: {total} canciones en total; la lista que ves ({shown}) se cargó en {view_ms} ms\n\
+         - Última actualización de la biblioteca: {scan}\n\
+         - Audio: búfer de {buffer} tramas; cortes en esta sesión: {cuts}\n\
+         - Carpeta de datos: {data}\n\
+         - Registro de actividad: {log}\n\n\
+         ## Servicios en línea\n\n\
+         - Pulso se presenta ante LRCLIB, AcoustID y MusicBrainz como: {ua}\n",
+        version = env!("CARGO_PKG_VERSION"),
+        renderer = if st.renderer.is_empty() { "—" } else { st.renderer.as_str() },
+        startup = st.startup_ms,
+        total = ui.get_library_count(),
+        shown = st.view_count,
+        view_ms = st.view_ms,
+        buffer = ui.get_audio_buffer(),
+        cuts = ui.get_underruns(),
+        data = paths::data_dir().display(),
+        log = log::log_path().display(),
+        ua = pulso_core::USER_AGENT,
+    )
+}
+
+/// Muestra los resultados de una identificación en el diálogo de etiquetas.
+fn present_candidates(
+    weak: Weak<MainWindow>,
+    st: Shared,
+    track_id: i64,
+    res: Result<Vec<identify::Candidate>, String>,
+    empty_msg: String,
+    ok_msg: &'static str,
+) {
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        // Si el diálogo se cerró o se abrió otra pista, el resultado se descarta.
+        if st.lock_safe().tags_track.as_ref().map(|t| t.id) != Some(track_id) || !ui.get_tags_open() {
+            return;
+        }
+        match res {
+            Err(e) => ui.set_tags_status(format!("No se pudo identificar: {e}").into()),
+            Ok(list) if list.is_empty() => ui.set_tags_status(empty_msg.into()),
+            Ok(list) => {
+                let items: Vec<CandidateItem> = list
+                    .iter()
+                    .map(|c| CandidateItem { line1: c.line1().into(), line2: c.line2().into() })
+                    .collect();
+                st.lock_safe().candidates = list;
+                ui.set_tags_candidates(model(items));
+                ui.set_tags_status(ok_msg.into());
+            }
+        }
+    });
+}
+
 /// PULSO_RENDERER=femtovg (GPU, por defecto) o software. Si la ventana no se puede crear
 /// con la GPU, se relanza solo en modo software.
 fn main() {
     let t0 = Instant::now();
+    // Si algo falla de forma inesperada, queda anotado en el registro (Ayuda → Acerca de dice dónde está).
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("FALLO INESPERADO: {info}");
+        log::error(&msg);
+        eprintln!("{msg}");
+    }));
+    log::info(&format!("Pulso {} iniciado", env!("CARGO_PKG_VERSION")));
     let forced = std::env::var("PULSO_RENDERER").ok();
     let renderer = forced.clone().unwrap_or_else(|| "femtovg".into());
     let _ = slint::BackendSelector::new()
@@ -656,7 +873,7 @@ fn main() {
         mode: cfg.sidebar_mode.clone(),
         playlist: -1,
         last_lyric: -2,
-        sort_col: cfg.sort_col,
+        sort_col: cfg.sort_col.clone(),
         sort_desc: cfg.sort_desc,
         group: cfg.group_artist,
         ..Default::default()
@@ -673,7 +890,7 @@ fn main() {
     ui.on_search({
         let (w, st) = (ui.as_weak(), st.clone());
         move |q| {
-            st.lock().unwrap().query = q.to_string();
+            st.lock_safe().query = q.to_string();
             refresh_view(w.clone(), st.clone());
         }
     });
@@ -683,7 +900,7 @@ fn main() {
             if let Some(ui) = w.upgrade() {
                 ui.set_selected_folder(path.clone());
             }
-            st.lock().unwrap().folder = path.to_string();
+            st.lock_safe().folder = path.to_string();
             refresh_view(w.clone(), st.clone());
         }
     });
@@ -693,7 +910,7 @@ fn main() {
         move |col| {
             let Some(ui) = w.upgrade() else { return };
             {
-                let mut g = st.lock().unwrap();
+                let mut g = st.lock_safe();
                 if g.sort_col != col.as_str() {
                     g.sort_col = col.to_string();
                     g.sort_desc = false;
@@ -715,7 +932,7 @@ fn main() {
         move || {
             let Some(ui) = w.upgrade() else { return };
             let group = {
-                let mut g = st.lock().unwrap();
+                let mut g = st.lock_safe();
                 g.group = !g.group;
                 g.group
             };
@@ -764,7 +981,7 @@ fn main() {
                 }
                 PlayState::Stopped => {
                     let idx = {
-                        let g = st.lock().unwrap();
+                        let g = st.lock_safe();
                         g.view.iter().position(|t| Some(t.id) == cur_id(&g))
                     };
                     if let Some(i) = idx {
@@ -793,7 +1010,7 @@ fn main() {
     ui.on_seek({
         let (st, p) = (st.clone(), player.clone());
         move |f| {
-            let cur = st.lock().unwrap().current.as_ref().map(|t| Duration::from_millis(t.duration_ms));
+            let cur = st.lock_safe().current.as_ref().map(|t| Duration::from_millis(t.duration_ms));
             if let Some(d) = p.status().duration.or(cur) {
                 p.seek(d.mul_f32(f.clamp(0.0, 1.0)));
             }
@@ -809,7 +1026,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |mode| {
             let Some(ui) = w.upgrade() else { return };
-            st.lock().unwrap().mode = mode.to_string();
+            st.lock_safe().mode = mode.to_string();
             ui.set_sidebar_mode(mode);
             ui.set_status_text("".into());
             save_settings(&ui);
@@ -821,7 +1038,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |id| {
             let Some(ui) = w.upgrade() else { return };
-            st.lock().unwrap().playlist = id as i64;
+            st.lock_safe().playlist = id as i64;
             ui.set_selected_playlist(id);
             ui.set_status_text("".into());
             refresh_view(w.clone(), st.clone());
@@ -831,7 +1048,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
-            st.lock().unwrap().input = InputKind::New;
+            st.lock_safe().input = InputKind::New;
             ui.set_input_title("Nueva lista".into());
             ui.set_input_text("".into());
             ui.set_input_open(true);
@@ -843,7 +1060,7 @@ fn main() {
             let Some(ui) = w.upgrade() else { return };
             let id = ui.get_selected_playlist();
             let name = ui.get_playlists().iter().find(|p| p.id == id).map(|p| p.name).unwrap_or_default();
-            st.lock().unwrap().input = InputKind::Rename;
+            st.lock_safe().input = InputKind::Rename;
             ui.set_input_title("Renombrar lista".into());
             ui.set_input_text(name);
             ui.set_input_open(true);
@@ -853,13 +1070,13 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |text| {
             let Some(ui) = w.upgrade() else { return };
-            let (kind, selected) = (st.lock().unwrap().input, ui.get_selected_playlist() as i64);
+            let (kind, selected) = (st.lock_safe().input, ui.get_selected_playlist() as i64);
             let name = text.trim().to_string();
             if name.is_empty() {
                 return;
             }
             ui.set_input_open(false);
-            st.lock().unwrap().input = InputKind::None;
+            st.lock_safe().input = InputKind::None;
             let (weak, st) = (w.clone(), st.clone());
             thread::spawn(move || {
                 let res = Library::open(&paths::db_path()).and_then(|lib| match kind {
@@ -871,7 +1088,7 @@ fn main() {
                     Ok(new_id) => {
                         refresh_playlists(weak.clone());
                         if let Some(id) = new_id {
-                            st.lock().unwrap().playlist = id;
+                            st.lock_safe().playlist = id;
                             let _ = weak.upgrade_in_event_loop(move |ui| ui.set_selected_playlist(id as i32));
                             refresh_view(weak, st);
                         }
@@ -882,12 +1099,14 @@ fn main() {
         }
     });
     ui.on_delete_playlist({
-        let w = ui.as_weak();
+        let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
             let id = ui.get_selected_playlist();
             let name = ui.get_playlists().iter().find(|p| p.id == id).map(|p| p.name).unwrap_or_default();
+            st.lock_safe().confirm = ConfirmKind::DeleteList;
             ui.set_confirm_text(format!("¿Eliminar la lista «{name}»? Las canciones no se borran de tu disco.").into());
+            ui.set_confirm_button("Eliminar lista".into());
             ui.set_confirm_open(true);
         }
     });
@@ -895,29 +1114,48 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
-            let id = ui.get_selected_playlist() as i64;
             ui.set_confirm_open(false);
-            ui.set_selected_playlist(-1);
-            ui.set_status_text("".into());
-            st.lock().unwrap().playlist = -1;
+            let kind = std::mem::take(&mut st.lock_safe().confirm);
             let (weak, st) = (w.clone(), st.clone());
-            thread::spawn(move || {
-                if let Err(e) = Library::open(&paths::db_path()).and_then(|mut lib| lib.delete_playlist(id)) {
-                    say(weak.clone(), format!("No se pudo eliminar la lista: {e}"));
+            match kind {
+                ConfirmKind::None => {}
+                ConfirmKind::DeleteList => {
+                    let id = ui.get_selected_playlist() as i64;
+                    ui.set_selected_playlist(-1);
+                    ui.set_status_text("".into());
+                    st.lock_safe().playlist = -1;
+                    thread::spawn(move || {
+                        if let Err(e) = Library::open(&paths::db_path()).and_then(|mut lib| lib.delete_playlist(id)) {
+                            say(weak.clone(), format!("No se pudo eliminar la lista: {e}"));
+                        }
+                        refresh_playlists(weak.clone());
+                        refresh_view(weak, st);
+                    });
                 }
-                refresh_playlists(weak.clone());
-                refresh_view(weak, st);
-            });
+                ConfirmKind::RemoveRoot(path) => {
+                    thread::spawn(move || {
+                        let msg = match Library::open(&paths::db_path()).and_then(|mut lib| lib.remove_root(&path)) {
+                            Ok(n) => {
+                                log::info(&format!("carpeta quitada de la biblioteca: {path} ({n} canciones)"));
+                                format!("Carpeta quitada de la biblioteca ({n} canciones). Tus archivos no se tocaron.")
+                            }
+                            Err(e) => format!("No se pudo quitar la carpeta: {e}"),
+                        };
+                        say(weak.clone(), msg);
+                        refresh_all(weak, st);
+                    });
+                }
+            }
         }
     });
     ui.on_add_row({
         let (w, st) = (ui.as_weak(), st.clone());
         move |index| {
             let Some(ui) = w.upgrade() else { return };
-            let Some(tr) = st.lock().unwrap().view.get(index.max(0) as usize).cloned() else { return };
+            let Some(tr) = st.lock_safe().view.get(index.max(0) as usize).cloned() else { return };
             ui.set_pick_title(format!("Añadir «{}» a…", tr.title).into());
             ui.set_pick_new_name("".into());
-            st.lock().unwrap().pending_paths = vec![tr.path];
+            st.lock_safe().pending_paths = vec![tr.path];
             ui.set_pick_open(true);
         }
     });
@@ -925,16 +1163,16 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
-            let paths: Vec<String> = st.lock().unwrap().view.iter().map(|t| t.path.clone()).collect();
+            let paths: Vec<String> = st.lock_safe().view.iter().map(|t| t.path.clone()).collect();
             ui.set_pick_title(format!("Añadir las {} canciones que ves a…", paths.len()).into());
             ui.set_pick_new_name("".into());
-            st.lock().unwrap().pending_paths = paths;
+            st.lock_safe().pending_paths = paths;
             ui.set_pick_open(true);
         }
     });
     // Añade `pending_paths` a una lista existente o recién creada y avisa del resultado.
     fn add_pending(weak: Weak<MainWindow>, st: Shared, target: Result<i64, String>) {
-        let paths = std::mem::take(&mut st.lock().unwrap().pending_paths);
+        let paths = std::mem::take(&mut st.lock_safe().pending_paths);
         thread::spawn(move || {
             let msg = match target {
                 Err(e) => format!("No se pudo crear la lista: {e}"),
@@ -987,7 +1225,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |index| {
             let (tr, playlist) = {
-                let g = st.lock().unwrap();
+                let g = st.lock_safe();
                 (g.view.get(index.max(0) as usize).cloned(), g.playlist)
             };
             let Some(tr) = tr else { return };
@@ -1023,16 +1261,13 @@ fn main() {
     ui.on_remove_root({
         let (w, st) = (ui.as_weak(), st.clone());
         move |path| {
-            let path = path.to_string();
-            let (weak, st) = (w.clone(), st.clone());
-            thread::spawn(move || {
-                let msg = match Library::open(&paths::db_path()).and_then(|mut lib| lib.remove_root(&path)) {
-                    Ok(n) => format!("Carpeta quitada de la biblioteca ({n} canciones). Tus archivos no se tocaron."),
-                    Err(e) => format!("No se pudo quitar la carpeta: {e}"),
-                };
-                say(weak.clone(), msg);
-                refresh_all(weak, st);
-            });
+            let Some(ui) = w.upgrade() else { return };
+            st.lock_safe().confirm = ConfirmKind::RemoveRoot(path.to_string());
+            ui.set_confirm_text(
+                format!("¿Quitar la carpeta «{path}» de la biblioteca? Tus archivos de música no se tocan: solo dejan de aparecer en Pulso hasta que vuelvas a agregarla.").into(),
+            );
+            ui.set_confirm_button("Quitar carpeta".into());
+            ui.set_confirm_open(true);
         }
     });
     ui.on_rescan_all({
@@ -1056,7 +1291,7 @@ fn main() {
             let on = !ui.get_shuffle();
             ui.set_shuffle(on);
             {
-                let mut g = st.lock().unwrap();
+                let mut g = st.lock_safe();
                 g.shuffle = on;
                 g.order_gen = u64::MAX; // fuerza un orden nuevo
             }
@@ -1069,7 +1304,7 @@ fn main() {
             let Some(ui) = w.upgrade() else { return };
             let next = (ui.get_repeat() + 1) % 3;
             ui.set_repeat(next);
-            st.lock().unwrap().repeat = next as u8;
+            st.lock_safe().repeat = next as u8;
             save_settings(&ui);
         }
     });
@@ -1080,35 +1315,63 @@ fn main() {
         move || {
             let Some(ui) = w.upgrade() else { return };
             let key = ui.get_acoustid_key().to_string();
-            let Some(tr) = st.lock().unwrap().tags_track.clone() else { return };
+            let Some(tr) = st.lock_safe().tags_track.clone() else { return };
             if key.trim().is_empty() {
                 ui.set_tags_status("Primero pega tu clave de AcoustID en Ajustes.".into());
                 return;
             }
             ui.set_tags_candidates(model(vec![]));
-            ui.set_tags_status("Identificando… puede tardar unos segundos.".into());
+            ui.set_tags_status("Identificando por sonido… puede tardar unos segundos.".into());
             let (weak, st) = (w.clone(), st.clone());
             thread::spawn(move || {
-                let res = identify::identify(Path::new(&tr.path), &key, (tr.duration_ms / 1000) as u32);
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    // Si el usuario cerró el diálogo o abrió otra pista, se descarta el resultado.
-                    if st.lock().unwrap().tags_track.as_ref().map(|t| t.id) != Some(tr.id) || !ui.get_tags_open() {
-                        return;
+                match identify::identify(Path::new(&tr.path), &key, (tr.duration_ms / 1000) as u32) {
+                    Ok(l) => {
+                        let empty = if l.matches > 0 {
+                            "AcoustID reconoce esta grabación, pero aún no tiene sus datos (título y artista). Prueba «Buscar por nombre»."
+                        } else {
+                            "AcoustID no tiene esta canción. Prueba «Buscar por nombre»."
+                        };
+                        present_candidates(weak, st, tr.id, Ok(l.candidates), empty.into(), "Elige la que corresponde; luego revisa y guarda.");
                     }
-                    match res {
-                        Ok(list) if list.is_empty() => {
-                            ui.set_tags_status("No se encontró ninguna coincidencia para esta canción.".into())
-                        }
-                        Ok(list) => {
-                            let labels: Vec<CandidateItem> =
-                                list.iter().map(|c| CandidateItem { label: c.label().into() }).collect();
-                            st.lock().unwrap().candidates = list;
-                            ui.set_tags_candidates(model(labels));
-                            ui.set_tags_status("Elige la que corresponde; luego revisa y guarda.".into());
-                        }
-                        Err(e) => ui.set_tags_status(format!("No se pudo identificar: {e}").into()),
+                    Err(e) => {
+                        log::error(&format!("identificación de {} falló: {e}", tr.path));
+                        present_candidates(weak, st, tr.id, Err(e.to_string()), String::new(), "");
                     }
-                });
+                }
+            });
+        }
+    });
+    ui.on_search_by_name({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(tr) = st.lock_safe().tags_track.clone() else { return };
+            // Se usan los datos que ves en los campos (puedes corregirlos antes de buscar).
+            let (mut artist, mut title) = (ui.get_tags_artist().to_string(), ui.get_tags_title().to_string());
+            if artist.trim().is_empty() {
+                (artist, title) = lyrics::guess_artist_title(&title);
+            }
+            if title.trim().is_empty() {
+                ui.set_tags_status("Escribe al menos el título para buscar por nombre.".into());
+                return;
+            }
+            ui.set_tags_candidates(model(vec![]));
+            ui.set_tags_status("Buscando por nombre en MusicBrainz…".into());
+            let (weak, st) = (w.clone(), st.clone());
+            thread::spawn(move || {
+                let res = musicbrainz::search(&artist, &title);
+                match &res {
+                    Ok(list) => log::info(&format!("búsqueda por nombre «{artist}» / «{title}»: {} resultados", list.len())),
+                    Err(e) => log::error(&format!("búsqueda por nombre «{artist}» / «{title}» falló: {e}")),
+                }
+                present_candidates(
+                    weak,
+                    st,
+                    tr.id,
+                    res.map_err(|e| e.to_string()),
+                    "MusicBrainz no encontró nada con ese título y artista. Corrígelos arriba y vuelve a probar.".into(),
+                    "Resultados por nombre: elige la que corresponde; luego revisa y guarda.",
+                );
             });
         }
     });
@@ -1116,7 +1379,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |i| {
             let Some(ui) = w.upgrade() else { return };
-            let Some(c) = st.lock().unwrap().candidates.get(i.max(0) as usize).cloned() else { return };
+            let Some(c) = st.lock_safe().candidates.get(i.max(0) as usize).cloned() else { return };
             ui.set_tags_title(c.title.into());
             ui.set_tags_artist(c.artist.into());
             ui.set_tags_album(c.album.into());
@@ -1124,12 +1387,29 @@ fn main() {
         }
     });
 
+    // ---- Ayuda, créditos y diagnóstico ----
+    let mut titles: Vec<HelpTopic> = help::PAGES.iter().map(|p| HelpTopic { title: help::title_of(p).into() }).collect();
+    titles.push(HelpTopic { title: "Acerca de y diagnóstico".into() });
+    ui.set_help_topics(model(titles));
+    ui.on_help_select({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move |i| {
+            let Some(ui) = w.upgrade() else { return };
+            let i = i.max(0) as usize;
+            let md = if i < help::PAGES.len() { help::PAGES[i].to_string() } else { about_markdown(&st.lock_safe(), &ui) };
+            let lines: Vec<HelpLine> =
+                help::parse(&md).into_iter().map(|l| HelpLine { kind: l.kind, text: l.text.into() }).collect();
+            ui.set_help_lines(model(lines));
+        }
+    });
+    ui.on_open_data_folder(|| open_path(&paths::data_dir()));
+
     // ---- Editor de letras ----
     ui.on_edit_lyrics({
         let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
-            let Some(tr) = st.lock().unwrap().current.clone() else { return };
+            let Some(tr) = st.lock_safe().current.clone() else { return };
             let (artist, title) = names_for(&tr);
             ui.set_edit_name(format!("Pista: {}", tr.title).into());
             ui.set_edit_artist(artist.into());
@@ -1137,13 +1417,13 @@ fn main() {
             ui.set_edit_text(lyrics::load_local(Path::new(&tr.path)).unwrap_or_default().into());
             ui.set_edit_status("Escribe o pega la letra. Si tiene marcas [mm:ss.xx] se sincroniza.".into());
             ui.set_editing(true);
-            st.lock().unwrap().edit_track = Some(tr);
+            st.lock_safe().edit_track = Some(tr);
         }
     });
     ui.on_search_lyrics({
         let (w, st) = (ui.as_weak(), st.clone());
         move |artist, title| {
-            let Some(tr) = st.lock().unwrap().edit_track.clone() else { return };
+            let Some(tr) = st.lock_safe().edit_track.clone() else { return };
             if let Some(ui) = w.upgrade() {
                 ui.set_edit_status("Buscando…".into());
             }
@@ -1171,13 +1451,13 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |text| {
             let Some(ui) = w.upgrade() else { return };
-            let Some(tr) = st.lock().unwrap().edit_track.clone() else { return };
+            let Some(tr) = st.lock_safe().edit_track.clone() else { return };
             if let Err(e) = lyrics::save_local(Path::new(&tr.path), &text) {
                 ui.set_edit_status(format!("No se pudo guardar: {e}").into());
                 return;
             }
             ui.set_editing(false);
-            if cur_id(&st.lock().unwrap()) == Some(tr.id) {
+            if cur_id(&st.lock_safe()) == Some(tr.id) {
                 apply_lyrics_text(&ui, &st, &text);
             }
         }
@@ -1186,7 +1466,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
-            let Some(tr) = st.lock().unwrap().current.clone() else { return };
+            let Some(tr) = st.lock_safe().current.clone() else { return };
             match lyrics::save_local(Path::new(&tr.path), "") {
                 Ok(()) => {
                     apply_lyrics_text(&ui, &st, "");
@@ -1202,7 +1482,7 @@ fn main() {
         let (w, st) = (ui.as_weak(), st.clone());
         move |index| {
             let Some(ui) = w.upgrade() else { return };
-            let Some(tr) = st.lock().unwrap().view.get(index.max(0) as usize).cloned() else { return };
+            let Some(tr) = st.lock_safe().view.get(index.max(0) as usize).cloned() else { return };
             ui.set_tags_title(tr.title.clone().into());
             ui.set_tags_artist(tr.artist.clone().into());
             ui.set_tags_album(tr.album.clone().into());
@@ -1211,7 +1491,7 @@ fn main() {
             ui.set_tags_candidates(model(vec![]));
             ui.set_tags_open(true);
             {
-                let mut g = st.lock().unwrap();
+                let mut g = st.lock_safe();
                 g.tags_track = Some(tr);
                 g.candidates.clear();
             }
@@ -1220,7 +1500,7 @@ fn main() {
     ui.on_save_tags({
         let (w, st, p) = (ui.as_weak(), st.clone(), player.clone());
         move |title, artist, album| {
-            let Some(tr) = st.lock().unwrap().tags_track.clone() else { return };
+            let Some(tr) = st.lock_safe().tags_track.clone() else { return };
             if let Some(ui) = w.upgrade() {
                 ui.set_tags_status("Guardando…".into());
             }
@@ -1229,7 +1509,7 @@ fn main() {
             thread::spawn(move || {
                 // Windows no deja escribir un archivo abierto: si es el que suena, se suelta un
                 // instante y se retoma en el mismo punto.
-                let is_current = cur_id(&st.lock().unwrap()) == Some(tr.id);
+                let is_current = cur_id(&st.lock_safe()) == Some(tr.id);
                 let before = p.status();
                 if is_current {
                     p.stop();
@@ -1248,7 +1528,7 @@ fn main() {
                     Ok(()) => {
                         ui.set_tags_open(false);
                         if is_current {
-                            let mut g = st.lock().unwrap();
+                            let mut g = st.lock_safe();
                             if let Some(c) = g.current.as_mut() {
                                 c.title = if title.trim().is_empty() { c.title.clone() } else { title.trim().to_string() };
                                 c.artist = artist.trim().to_string();
@@ -1273,7 +1553,7 @@ fn main() {
             let Some(ui) = w.upgrade() else { return };
             let s = p.status();
             {
-                let mut g = st.lock().unwrap();
+                let mut g = st.lock_safe();
                 if let Some(e) = &s.error {
                     ui.set_status_text(e.clone().into());
                 }
@@ -1315,12 +1595,39 @@ fn main() {
         rescan_all(ui.as_weak(), st.clone(), false); // en segundo plano; solo relee lo que cambió
     }
 
-    if bench {
+    // Tiempo de arranque (se muestra en Ayuda → Acerca de y diagnóstico).
+    {
+        let st = st.clone();
+        let renderer = renderer.clone();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
-            eprintln!("[bench] ventana lista en {:?} (dibujo: {renderer})", t0.elapsed());
+            let ms = t0.elapsed().as_millis();
+            {
+                let mut g = st.lock_safe();
+                g.startup_ms = ms;
+                g.renderer = renderer.clone();
+            }
+            log::info(&format!("ventana lista en {ms} ms (dibujo: {renderer})"));
+            if bench {
+                eprintln!("[bench] ventana lista en {ms} ms (dibujo: {renderer})");
+            }
         });
     }
+
+    // Posición y tamaño: se restauran al abrir (comprobando que quepan y se vean) y se guardan al cerrar.
+    apply_window_geometry(&ui, &cfg);
+    ui.window().on_close_requested({
+        let w = ui.as_weak();
+        move || {
+            if let Some(ui) = w.upgrade() {
+                save_settings(&ui);
+            }
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    let _ = ui.show();
+    apply_window_geometry(&ui, &cfg); // otra vez, ya con la ventana creada y su escala real
     ui.run().expect("error en la interfaz");
+    log::info("Pulso cerrado");
 }
 
 #[cfg(test)]

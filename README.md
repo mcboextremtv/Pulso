@@ -6,6 +6,18 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Hito 1.6: velocidad, estabilidad, ayuda integrada y segunda opción de identificación
+- **Ayuda dentro del programa** (botón *Ayuda*): páginas de uso, solución de problemas, créditos y licencias, y **Acerca de y diagnóstico** (versión, tiempo de arranque, de carga de la lista, última actualización de la biblioteca, búfer y cortes de audio, dónde están tus datos). Sin navegador: las páginas son los archivos de `docs/ayuda/`.
+- **Búsqueda por nombre en MusicBrainz** como segunda opción cuando AcoustID no identifica una canción (botón *Buscar por nombre*). Sin clave; respeta el límite de una consulta por segundo y se presenta con nombre, versión y contacto, como pide MusicBrainz. Los resultados salen en dos líneas con álbum, año, porcentaje y método.
+- **Identificación por sonido más robusta:** se comprueba la duración de la canción de varias formas y se reintenta con otra si hace falta; se distingue «AcoustID no la tiene» de «la conoce pero sin datos». Cada consulta queda en el registro.
+- **Créditos** a AcoustID, MusicBrainz y LRCLIB en Ajustes, en el editor de etiquetas y en la ayuda; `THIRD-PARTY-LICENSES.txt` con las licencias de los 307 componentes incluidos.
+- **Ventana:** recuerda posición, tamaño y si estaba maximizada; comprueba que se vea y que quepa en la pantalla (si no, se centra y se ajusta).
+- **Registro de actividad** (`pulso.log`): qué encontró cada escaneo, qué archivos no pudo leer y por qué, errores inesperados. El escaneo avisa de los archivos con error y de cuánto tardó.
+- **Estabilidad:** un fallo en un hilo ya no inutiliza la ventana; las recargas de la lista llegan siempre en orden; los ajustes se guardan de forma atómica; quitar una carpeta de la biblioteca pide confirmación.
+- **Velocidad:** el escaneo lee la fecha de cada archivo del propio listado de la carpeta (en Windows ahorra una consulta al disco por archivo) y consulta lo ya conocido de una vez; no decodifica las carátulas incrustadas; corre con prioridad baja de CPU y de disco y espera un instante al abrir. Con 6000 archivos (Linux, disco rápido): primer escaneo 86 → 49 ms, reescaneo sin cambios 20 → 12 ms.
+- Marca de agua del logo en el panel de letra cuando no hay letra.
+- Acciones de GitHub actualizadas a las versiones con Node.js 24.
+
 ## Hito 1.5: carpetas recordadas, aleatorio/repetir e identificación
 - **La biblioteca se actualiza sola:** Pulso recuerda tus carpetas de música y, al abrirse, busca en segundo plano canciones nuevas, borradas o editadas (solo relee lo que cambió). En *Ajustes → Biblioteca* se agregan y quitan carpetas, se actualiza a mano y se activa o desactiva la búsqueda al abrir. Una carpeta no disponible (disco desconectado) se salta sin borrar nada. El botón «Agregar carpeta» ya no está siempre en pantalla: aparece solo con la biblioteca vacía y en Ajustes.
 - **Aleatorio y repetir** (nada, todo, una) junto a los controles; se recuerdan al reabrir.

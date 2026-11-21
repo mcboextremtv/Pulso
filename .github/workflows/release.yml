@@ -1,5 +1,5 @@
-# Publica una versión en GitHub con el .exe y su huella SHA-256.
-# Uso:  git tag v0.5.0  &&  git push origin v0.5.0
+# Publica una versión en GitHub con el .exe, los textos de licencia y la ayuda, más su huella SHA-256.
+# Uso:  git tag v0.6.0  &&  git push origin v0.6.0
 name: Release
 on:
   push:
@@ -10,7 +10,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: cargo test --workspace
       - run: cargo build --release -p pulso
       - name: Empaquetar
@@ -18,12 +18,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item target/release/pulso.exe dist/Pulso.exe
-          Copy-Item LICENSE, README.md dist/
+          Copy-Item LICENSE, THIRD-PARTY-LICENSES.txt, README.md dist/
+          Copy-Item docs dist/docs -Recurse
           $zip = "Pulso-${{ github.ref_name }}-windows-x64.zip"
           Compress-Archive -Path dist/* -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Out-File -Encoding ascii sha256.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             Pulso-*.zip

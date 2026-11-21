@@ -93,11 +93,11 @@ impl Player {
         let _ = self.tx.send(Cmd::Seek(pos));
     }
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     /// Devuelve true una sola vez cuando una pista termina sola.
     pub fn take_finished(&self) -> bool {
-        std::mem::take(&mut self.status.lock().unwrap().finished)
+        std::mem::take(&mut self.status.lock().unwrap_or_else(|e| e.into_inner()).finished)
     }
 }
 
@@ -370,7 +370,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
                 sink = None; // detiene la anterior
                 underruns = None;
                 let result = start(&path, &mut out, volume, frames);
-                let mut g = st.lock().unwrap();
+                let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
                 match result {
                     Ok(s) => {
                         sink = Some(s.sink);
@@ -392,7 +392,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             Ok(Cmd::Pause) => {
                 if let Some(s) = &sink {
                     s.pause();
-                    let mut g = st.lock().unwrap();
+                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
                     if g.state == PlayState::Playing {
                         g.state = PlayState::Paused;
                     }
@@ -401,7 +401,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             Ok(Cmd::Resume) => {
                 if let Some(s) = &sink {
                     s.play();
-                    let mut g = st.lock().unwrap();
+                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
                     if g.state == PlayState::Paused {
                         g.state = PlayState::Playing;
                     }
@@ -410,7 +410,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             Ok(Cmd::Stop) => {
                 sink = None;
                 underruns = None;
-                *st.lock().unwrap() = Status::default();
+                *st.lock().unwrap_or_else(|e| e.into_inner()) = Status::default();
             }
             Ok(Cmd::SetBuffer(n)) => frames = n,
             Ok(Cmd::Volume(v)) => {
@@ -428,7 +428,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
         }
 
         if let Some(s) = &sink {
-            let mut g = st.lock().unwrap();
+            let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
             g.position = s.get_pos();
             if let Some(u) = &underruns {
                 g.underruns = u.load(Relaxed);

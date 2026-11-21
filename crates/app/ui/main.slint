@@ -5,7 +5,9 @@ export struct LyricLine { text: string, current: bool }
 export struct FolderItem { path: string, name: string, depth: int, count: int }
 export struct PlaylistItem { id: int, name: string, count: int }
 export struct RootItem { path: string, ok: bool }
-export struct CandidateItem { label: string }
+export struct CandidateItem { line1: string, line2: string }
+export struct HelpLine { kind: int, text: string }
+export struct HelpTopic { title: string }
 
 component IconButton inherits Rectangle {
     in property <length> size: 40px;
@@ -191,6 +193,11 @@ export component MainWindow inherits Window {
     in-out property <int> repeat: 0;     // 0 = no repetir, 1 = todo, 2 = una
     in property <[CandidateItem]> tags-candidates;
     in property <string> acoustid-status;
+    in-out property <bool> help-open: false;
+    in property <[HelpTopic]> help-topics;
+    in property <[HelpLine]> help-lines;
+    in-out property <int> help-topic: 0;
+    in property <string> confirm-button: "Aceptar";
     in-out property <string> acoustid-key;
 
     // Diálogos de listas
@@ -245,6 +252,9 @@ export component MainWindow inherits Window {
     callback cycle-repeat();
     callback identify-track();
     callback pick-candidate(int);
+    callback search-by-name();
+    callback help-select(int);
+    callback open-data-folder();
 
     // Desplaza la lista lo mínimo para que se vea la fila (mide 40 px); si ya se ve, no mueve nada.
     public function ensure-visible(row: int) {
@@ -467,6 +477,15 @@ export component MainWindow inherits Window {
             Rectangle {
                 width: root.lyrics-w;
                 background: #12151b;
+                // Marca de agua: aparece solo mientras no hay letra que mostrar.
+                if !root.editing && root.lyrics.length == 0: Image {
+                    source: @image-url("../assets/icon.png");
+                    width: min(parent.width - 60px, 150px);
+                    height: self.width;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    opacity: 0.14;
+                }
                 VerticalLayout {
                     padding: 16px;
                     spacing: 8px;
@@ -600,12 +619,13 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    width: 190px;
+                    width: 220px;
                     alignment: center;
                     spacing: 6px;
                     Rectangle {
                         height: 44px;
                         Text { x: 0px; y: (parent.height - self.height) / 2; text: root.underruns > 0 ? "cortes: \{root.underruns}" : ""; color: #f59e0b; font-size: 11px; }
+                        TextButton { x: parent.width - self.width - 82px; y: (parent.height - self.height) / 2; label: "Ayuda"; width: 66px; height: 28px; clicked => { root.help-open = true; root.help-select(0); } }
                         TextButton { x: parent.width - self.width; y: (parent.height - self.height) / 2; label: "Ajustes"; width: 74px; height: 28px; clicked => { root.settings-open = true; } }
                     }
                     HorizontalLayout {
@@ -642,20 +662,30 @@ export component MainWindow inherits Window {
                 LineEdit { placeholder-text: "Álbum"; text <=> root.tags-album; }
                 HorizontalLayout {
                     spacing: 10px;
-                    TextButton { label: "Identificar canción"; width: 160px; clicked => { root.identify-track(); } }
+                    TextButton { label: "Identificar por sonido"; width: 170px; clicked => { root.identify-track(); } }
+                    TextButton { label: "Buscar por nombre"; width: 150px; clicked => { root.search-by-name(); } }
                     Text { text: root.tags-status; color: #f59e0b; font-size: 12px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
                 }
                 if root.tags-candidates.length > 0: ListView {
                     vertical-stretch: 1;
                     for c[i] in root.tags-candidates: Rectangle {
-                        height: 34px;
+                        height: 70px;
                         border-radius: 6px;
                         background: cd-ta.has-hover ? #22304a : #ffffff0a;
-                        Text { x: 10px; width: parent.width - 20px; text: c.label; color: #ffffff; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 3px;
+                            Text { text: c.line1; color: #ffffff; font-size: 13px; font-weight: 600; wrap: word-wrap; overflow: elide; height: 34px; vertical-alignment: top; }
+                            Text { text: c.line2; color: #9aa0a6; font-size: 11px; overflow: elide; }
+                        }
                         cd-ta := TouchArea { clicked => { root.pick-candidate(i); } }
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
+                if root.tags-candidates.length == 0: Rectangle { vertical-stretch: 1; }
+                Text { text: "Identificación con AcoustID (huella de sonido) y MusicBrainz (datos y búsqueda por nombre)."; color: #6b7280; font-size: 10px; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
                     TextButton { label: "Guardar en el archivo"; primary: true; clicked => { root.save-tags(root.tags-title, root.tags-artist, root.tags-album); } }
@@ -729,6 +759,9 @@ export component MainWindow inherits Window {
                             TextButton { label: "Obtener clave"; width: 110px; clicked => { root.open-acoustid-page(); } }
                         }
                         Text { text: root.acoustid-status; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
+
+                        Text { text: "Créditos"; color: #ffffff; font-size: 14px; font-weight: 700; }
+                        Text { text: "Letras: LRCLIB (lrclib.net). Identificación por sonido: AcoustID (acoustid.org). Datos de música y búsqueda por nombre: MusicBrainz (musicbrainz.org). Más detalles y licencias en Ayuda → Créditos y licencias."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
                     }
                 }
                 HorizontalLayout {
@@ -785,7 +818,7 @@ export component MainWindow inherits Window {
                 Text { text: root.confirm-text; color: #ffffff; font-size: 14px; wrap: word-wrap; vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
-                    TextButton { label: "Eliminar lista"; primary: true; clicked => { root.confirm-accepted(); } }
+                    TextButton { label: root.confirm-button; primary: true; clicked => { root.confirm-accepted(); } }
                     TextButton { label: "Cancelar"; clicked => { root.confirm-open = false; } }
                 }
             }
@@ -834,6 +867,65 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     TextButton { label: "Cancelar"; width: 90px; clicked => { root.pick-open = false; } }
+                }
+            }
+        }
+    }
+
+    // ---- Ayuda, créditos y diagnóstico ----
+    if root.help-open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000b8;
+        TouchArea { }
+        Rectangle {
+            width: min(parent.width - 40px, 860px);
+            height: min(parent.height - 40px, 620px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #1a1d24;
+            border-radius: 10px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Ayuda"; color: #ffffff; font-size: 16px; font-weight: 700; }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 16px;
+                    ListView {
+                        width: 210px;
+                        for t[i] in root.help-topics: Rectangle {
+                            height: 34px;
+                            border-radius: 6px;
+                            background: i == root.help-topic ? #22304a : (ht-ta.has-hover ? #ffffff0d : transparent);
+                            Text { x: 10px; width: parent.width - 20px; text: t.title; color: i == root.help-topic ? #ffffff : #c4c7cc; font-size: 13px; overflow: elide; vertical-alignment: center; }
+                            ht-ta := TouchArea { clicked => { root.help-topic = i; root.help-select(i); } }
+                        }
+                    }
+                    help-scroll := ScrollView {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            width: help-scroll.visible-width;
+                            spacing: 8px;
+                            for l in root.help-lines: VerticalLayout {
+                                if l.kind == 1: Text { text: l.text; color: #ffffff; font-size: 20px; font-weight: 700; wrap: word-wrap; }
+                                if l.kind == 2: Text { text: l.text; color: #8ab4ff; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                                if l.kind == 0: Text { text: l.text; color: #c4c7cc; font-size: 13px; wrap: word-wrap; }
+                                if l.kind == 3: HorizontalLayout {
+                                    spacing: 8px;
+                                    padding-left: 6px;
+                                    Text { text: "•"; color: #8ab4ff; font-size: 13px; width: 10px; vertical-alignment: top; }
+                                    Text { text: l.text; color: #c4c7cc; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextButton { label: "Abrir carpeta de datos"; width: 180px; clicked => { root.open-data-folder(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    TextButton { label: "Cerrar"; width: 90px; clicked => { root.help-open = false; } }
                 }
             }
         }

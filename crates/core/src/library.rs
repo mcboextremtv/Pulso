@@ -1,9 +1,14 @@
 //! Biblioteca en SQLite con escaneo incremental (solo relee archivos modificados).
 use crate::Result;
-use lofty::{config::WriteOptions, prelude::*, probe::Probe, tag::Tag};
+use lofty::{
+    config::{ParseOptions, WriteOptions},
+    prelude::*,
+    probe::Probe,
+    tag::Tag,
+};
 use rusqlite::{params, Connection};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -28,11 +33,16 @@ pub struct ScanStats {
     pub unchanged: usize,
     pub removed: usize,
     pub failed: usize,
+    /// Los primeros archivos que no se pudieron leer, con el motivo (para el registro).
+    pub failures: Vec<String>,
+    /// Lo que tardó el escaneo.
+    pub millis: u64,
 }
 
 /// Lee las etiquetas de un archivo (sin tocar la base de datos).
 pub fn read_tags(path: &Path) -> Result<Track> {
-    let tagged = Probe::open(path)?.read()?;
+    // Sin decodificar las carátulas incrustadas: aquí solo hacen falta título, artista, álbum y duración.
+    let tagged = Probe::open(path)?.options(ParseOptions::new().read_cover_art(false)).read()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     let stem = path
         .file_stem()
@@ -142,36 +152,36 @@ impl Library {
     }
 
     /// Escanea `root` recursivamente. `progress` recibe el nº de archivos revisados.
+    /// Solo relee las etiquetas de lo nuevo o modificado.
     pub fn scan(&mut self, root: &Path, mut progress: impl FnMut(usize)) -> Result<ScanStats> {
+        let t0 = std::time::Instant::now();
         // Un disco desconectado no debe vaciar la biblioteca: sin carpeta, no se toca nada.
         if !root.is_dir() {
             return Err(format!("la carpeta no está disponible: {}", root.display()).into());
         }
         let files = collect_audio_files(root);
-        let mut stats = ScanStats::default();
-        let mut seen: HashSet<String> = HashSet::with_capacity(files.len());
 
+        // Lo que ya se conoce de esta carpeta, en una sola consulta (prefijo exacto con separador:
+        // «D:\Música» no debe alcanzar a «D:\Música Vieja»). Lo que no aparezca en el disco sobra.
+        let prefix = with_separator(&root.to_string_lossy());
+        let mut stale: HashMap<String, i64> = {
+            let mut q = self.conn.prepare("SELECT path, mtime FROM tracks WHERE substr(path, 1, length(?1)) = ?1")?;
+            let rows = q.query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let mut stats = ScanStats::default();
         let tx = self.conn.transaction()?;
         {
-            let mut get_mtime = tx.prepare("SELECT mtime FROM tracks WHERE path = ?1")?;
             let mut upsert = tx.prepare(
                 "INSERT INTO tracks (path, title, artist, album, duration_ms, mtime)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(path) DO UPDATE SET title=?2, artist=?3, album=?4,
                      duration_ms=?5, mtime=?6",
             )?;
-            for (i, file) in files.iter().enumerate() {
+            for (i, (file, mtime)) in files.iter().enumerate() {
                 let path_s = file.to_string_lossy().into_owned();
-                let mtime = fs::metadata(file)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                seen.insert(path_s.clone());
-
-                let known: Option<i64> = get_mtime.query_row([&path_s], |r| r.get(0)).ok();
-                if known == Some(mtime) {
+                if stale.remove(&path_s) == Some(*mtime) {
                     stats.unchanged += 1;
                 } else {
                     match read_tags(file) {
@@ -181,26 +191,23 @@ impl Library {
                             ])?;
                             stats.added_or_updated += 1;
                         }
-                        Err(_) => stats.failed += 1,
+                        Err(e) => {
+                            stats.failed += 1;
+                            if stats.failures.len() < 10 {
+                                stats.failures.push(format!("{}: {e}", file.display()));
+                            }
+                        }
                     }
                 }
                 progress(i + 1);
             }
         }
-
-        // Elimina lo que ya no existe dentro de esta carpeta.
-        // Prefijo exacto con separador: «D:\Música» no debe alcanzar a «D:\Música Vieja».
-        let root_s = with_separator(&root.to_string_lossy());
-        let stale: Vec<String> = {
-            let mut q = tx.prepare("SELECT path FROM tracks WHERE substr(path, 1, length(?1)) = ?1")?;
-            let rows = q.query_map([&root_s], |r| r.get::<_, String>(0))?;
-            rows.filter_map(|r| r.ok()).filter(|p| !seen.contains(p)).collect()
-        };
-        for p in &stale {
-            tx.execute("DELETE FROM tracks WHERE path = ?1", [p])?;
+        for gone in stale.keys() {
+            tx.execute("DELETE FROM tracks WHERE path = ?1", [gone])?;
             stats.removed += 1;
         }
         tx.commit()?;
+        stats.millis = t0.elapsed().as_millis() as u64;
         Ok(stats)
     }
 
@@ -495,23 +502,35 @@ fn with_separator(p: &str) -> String {
     format!("{}{}", p.trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR)
 }
 
-fn collect_audio_files(root: &Path) -> Vec<PathBuf> {
+/// Archivos de audio bajo `root`, con su fecha de modificación (segundos).
+/// Se usa `DirEntry::metadata`: en Windows sale del propio listado de la carpeta, sin una consulta
+/// extra al disco por cada archivo, lo que acelera mucho los escaneos en discos duros.
+fn collect_audio_files(root: &Path) -> Vec<(PathBuf, i64)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
-            let p = entry.path();
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
-                stack.push(p);
-            } else if p
+                stack.push(entry.path());
+                continue;
+            }
+            let p = entry.path();
+            let is_audio = p
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-                .unwrap_or(false)
-            {
-                out.push(p);
+                .unwrap_or(false);
+            if is_audio {
+                let mtime = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                out.push((p, mtime));
             }
         }
     }

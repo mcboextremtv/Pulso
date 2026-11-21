@@ -7,7 +7,6 @@ use std::{
     time::Duration,
 };
 
-const UA: &str = "Pulso/0.1 (reproductor de musica libre)";
 const GET_URL: &str = "https://lrclib.net/api/get";
 const SEARCH_URL: &str = "https://lrclib.net/api/search";
 
@@ -81,7 +80,7 @@ pub fn fetch(artist: &str, title: &str, album: &str, duration_secs: Option<u64>)
     }
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(8))
-        .user_agent(UA)
+        .user_agent(crate::USER_AGENT)
         .build();
 
     if !artist.is_empty() {
