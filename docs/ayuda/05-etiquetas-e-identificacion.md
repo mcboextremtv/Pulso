@@ -4,6 +4,8 @@
 
 El lápiz de cada fila abre el editor de **título, artista y álbum**. **Guardar en el archivo** escribe los cambios dentro del archivo de música. Si es la canción que suena, se detiene un instante para soltar el archivo y se retoma en el mismo punto.
 
+Si el artista de la etiqueta no sirve (está vacío, son solo números como «09» o dice «<Desconocido>»), Pulso sugiere el nombre de la carpeta del artista, a la vista y avisándote, para que lo revises antes de guardar. Nunca se guarda nada sin que pulses **Guardar en el archivo**.
+
 ## Identificar una canción
 
 Hay dos formas, y ambas solo se usan cuando tú lo pides:

@@ -181,6 +181,69 @@ pub fn guess_artist_title(stem: &str) -> (String, String) {
     }
 }
 
+/// ¿El artista de las etiquetas no sirve para buscar? (vacío, solo números como «09», «<Desconocido>»…)
+pub fn is_junk_artist(artist: &str) -> bool {
+    let t = artist.trim().to_lowercase();
+    t.is_empty()
+        || t.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || ".-_#()".contains(c))
+        || ["<desconocido>", "desconocido", "artista desconocido", "unknown", "unknown artist", "<unknown>"]
+            .contains(&t.as_str())
+}
+
+/// Quita un año o número de pista al principio: «1990 Alvaro Torres» → «Alvaro Torres».
+fn strip_leading_number(s: &str) -> String {
+    let t = s.trim();
+    let digits = t.trim_start_matches('(').chars().take_while(|c| c.is_ascii_digit()).count();
+    if (1..=4).contains(&digits) {
+        let rest = t.trim_start_matches('(')[digits..].trim_start_matches(')');
+        if rest.starts_with([' ', '.', '-', '_']) {
+            let r = rest.trim_start_matches([' ', '.', '-', '_']).trim();
+            if !r.is_empty() {
+                return r.to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
+/// Sugiere el artista a partir de las carpetas. Con las carpetas de música conocidas, el artista es la
+/// primera carpeta DEBAJO de la de música: «…\\Music\\ALVARO TORRE\\1990 Alvaro Torres\\09-Tema.mp3» →
+/// «ALVARO TORRE». Sin ellas, se usa una regla aproximada (carpeta del abuelo o del álbum).
+/// Es solo una sugerencia para mostrar al usuario, que la corrige; nunca se usa sin que él la vea.
+pub fn artist_hint_from_path(path: &str, roots: &[String]) -> Option<String> {
+    const GENERIC: &[&str] = &[
+        "music", "música", "musica", "my music", "my música", "mi música", "mi musica", "mis documentos",
+        "downloads", "descargas", "desktop", "escritorio", "audio", "canciones", "songs", "mp3", "mp3s",
+        "users", "usuarios", "documents", "documentos", "disco", "datos", "root", "home",
+    ];
+    let usable = |name: &str| {
+        let n = strip_leading_number(name);
+        let low = n.to_lowercase();
+        let is_drive = low.len() <= 3 && low.ends_with(':');
+        (!n.is_empty() && !is_drive && !GENERIC.contains(&low.as_str())).then_some(n)
+    };
+    let p = Path::new(path);
+
+    // 1) Relativa a la carpeta de música a la que pertenece la canción (la más específica).
+    if let Some(root) = roots.iter().filter(|r| p.starts_with(r.as_str())).max_by_key(|r| r.len()) {
+        if let Ok(rel) = p.strip_prefix(root.as_str()) {
+            let comps: Vec<String> =
+                rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            // carpeta(s) + archivo: la primera es el artista; si el archivo está suelto, no hay pista.
+            return if comps.len() >= 2 { usable(&comps[0]) } else { None };
+        }
+    }
+
+    // 2) Sin carpeta de música conocida: carpeta del abuelo y, si no sirve, la del álbum.
+    let parent = p.parent()?;
+    let name_of = |q: &Path| q.file_name().map(|n| n.to_string_lossy().into_owned());
+    parent
+        .parent()
+        .and_then(name_of)
+        .and_then(|n| usable(&n))
+        .or_else(|| name_of(parent).and_then(|n| usable(&n)))
+}
+
 pub fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -297,5 +360,35 @@ mod tests {
         save_local(&track, "  ").unwrap(); // vacío = eliminar
         assert!(load_local(&track).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_junk_artists_and_hints_from_folders() {
+        for junk in ["", "  ", "09", "01.", "<Desconocido>", "Unknown Artist", "(03) -"] {
+            assert!(is_junk_artist(junk), "{junk:?}");
+        }
+        for ok in ["Alvaro Torres", "U2", "Los 40 Principales", "Maná"] {
+            assert!(!is_junk_artist(ok), "{ok:?}");
+        }
+        let join = |parts: &[&str]| parts.join(&std::path::MAIN_SEPARATOR.to_string());
+        let music = join(&["D:", "Users", "Ing. Delvi", "Music"]);
+        let full = join(&["D:", "Users", "Ing. Delvi", "Music", "ALVARO TORRE", "1990 Alvaro Torres", "09-Vuelve por favor.MP3"]);
+        // Con la carpeta de música conocida: la primera carpeta debajo de ella.
+        assert_eq!(artist_hint_from_path(&full, &[music.clone()]).as_deref(), Some("ALVARO TORRE"));
+        let coleccion = join(&["E:", "Mi Coleccion"]);
+        let p2 = join(&["E:", "Mi Coleccion", "Artista X", "tema.mp3"]);
+        assert_eq!(artist_hint_from_path(&p2, &[coleccion.clone()]).as_deref(), Some("Artista X"));
+        // Archivo suelto en la carpeta de música: no hay pista. Gana la carpeta de música más específica.
+        assert_eq!(artist_hint_from_path(&join(&["E:", "Mi Coleccion", "tema.mp3"]), &[coleccion.clone()]), None);
+        let sub = join(&["E:", "Mi Coleccion", "Rock"]);
+        let p3 = join(&["E:", "Mi Coleccion", "Rock", "Queen", "a.mp3"]);
+        assert_eq!(artist_hint_from_path(&p3, &[coleccion, sub]).as_deref(), Some("Queen"));
+        // Sin carpetas conocidas: regla aproximada.
+        assert_eq!(artist_hint_from_path(&full, &[]).as_deref(), Some("ALVARO TORRE"));
+        let flat = join(&["D:", "Music", "1990 Alvaro Torres", "tema.mp3"]);
+        assert_eq!(artist_hint_from_path(&flat, &[]).as_deref(), Some("Alvaro Torres"));
+        assert_eq!(artist_hint_from_path(&join(&["D:", "Music", "tema.mp3"]), &[]), None);
+        assert_eq!(strip_leading_number("(1985) Mi álbum"), "Mi álbum");
+        assert_eq!(strip_leading_number("2Pac"), "2Pac");
     }
 }

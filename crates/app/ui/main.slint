@@ -87,6 +87,43 @@ component Splitter inherits Rectangle {
     }
 }
 
+// Barra de desplazamiento siempre visible (la integrada solo aparece al pasar el ratón).
+// `pos` se enlaza con la posición del contenido (content-y) de un ScrollView o ListView.
+component VScroll inherits Rectangle {
+    in property <length> view-h;
+    in property <length> content-h;
+    in-out property <length> pos;
+    property <length> range: max(root.content-h - root.view-h, 0px);
+    property <length> thumb-h: max(36px, root.view-h * (root.view-h / max(root.content-h, 1px)));
+    property <length> track: max(root.view-h - root.thumb-h, 1px);
+    width: 12px;
+    visible: root.range > 1px;
+    background: #ffffff10;
+    border-radius: 6px;
+    // clic en la pista: salta a ese punto
+    TouchArea {
+        clicked => {
+            root.pos = clamp(-((self.mouse-y - root.thumb-h / 2) / root.track) * root.range, -root.range, 0px);
+        }
+    }
+    // el control se arrastra
+    Rectangle {
+        x: 2px;
+        width: parent.width - 4px;
+        height: root.thumb-h;
+        y: root.range > 0px ? (-root.pos / root.range) * root.track : 0px;
+        border-radius: 4px;
+        background: (th.has-hover || th.pressed) ? #aab0b8 : #7b828c;
+        th := TouchArea {
+            moved => {
+                if (self.pressed) {
+                    root.pos = clamp(root.pos - (self.mouse-y - self.pressed-y) * root.range / root.track, -root.range, 0px);
+                }
+            }
+        }
+    }
+}
+
 component HeaderCell inherits Rectangle {
     in property <string> label;
     in property <bool> active;
@@ -255,6 +292,7 @@ export component MainWindow inherits Window {
     callback search-by-name();
     callback help-select(int);
     callback open-data-folder();
+    callback reset-settings();
 
     // Desplaza la lista lo mínimo para que se vea la fila (mide 40 px); si ya se ve, no mueve nada.
     public function ensure-visible(row: int) {
@@ -503,6 +541,7 @@ export component MainWindow inherits Window {
                             width: lyr-scroll.visible-width;
                             spacing: 8px;
                             for l in root.lyrics: LyricRow {
+                                width: lyr-scroll.visible-width;
                                 text: l.text;
                                 current: l.current;
                                 became-current(y) => {
@@ -625,8 +664,8 @@ export component MainWindow inherits Window {
                     Rectangle {
                         height: 44px;
                         Text { x: 0px; y: (parent.height - self.height) / 2; text: root.underruns > 0 ? "cortes: \{root.underruns}" : ""; color: #f59e0b; font-size: 11px; }
-                        TextButton { x: parent.width - self.width - 82px; y: (parent.height - self.height) / 2; label: "Ayuda"; width: 66px; height: 28px; clicked => { root.help-open = true; root.help-select(0); } }
-                        TextButton { x: parent.width - self.width; y: (parent.height - self.height) / 2; label: "Ajustes"; width: 74px; height: 28px; clicked => { root.settings-open = true; } }
+                        TextButton { x: parent.width - self.width; y: (parent.height - self.height) / 2; label: "Ayuda"; width: 66px; height: 28px; clicked => { root.help-open = true; root.help-select(0); } }
+                        TextButton { x: parent.width - self.width - 74px; y: (parent.height - self.height) / 2; label: "Ajustes"; width: 74px; height: 28px; clicked => { root.settings-open = true; } }
                     }
                     HorizontalLayout {
                         height: 16px;
@@ -664,10 +703,15 @@ export component MainWindow inherits Window {
                     spacing: 10px;
                     TextButton { label: "Identificar por sonido"; width: 170px; clicked => { root.identify-track(); } }
                     TextButton { label: "Buscar por nombre"; width: 150px; clicked => { root.search-by-name(); } }
-                    Text { text: root.tags-status; color: #f59e0b; font-size: 12px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                if root.tags-candidates.length > 0: ListView {
+                Text { text: root.tags-status; color: #f59e0b; font-size: 12px; wrap: word-wrap; visible: root.tags-status != ""; }
+                if root.tags-candidates.length > 0: HorizontalLayout {
                     vertical-stretch: 1;
+                    spacing: 6px;
+                cand-list := ListView {
+                        horizontal-stretch: 1;
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                     for c[i] in root.tags-candidates: Rectangle {
                         height: 70px;
                         border-radius: 6px;
@@ -683,6 +727,8 @@ export component MainWindow inherits Window {
                         }
                         cd-ta := TouchArea { clicked => { root.pick-candidate(i); } }
                     }
+                }
+                    VScroll { view-h: cand-list.visible-height; content-h: cand-list.content-height; pos <=> cand-list.content-y; }
                 }
                 if root.tags-candidates.length == 0: Rectangle { vertical-stretch: 1; }
                 Text { text: "Identificación con AcoustID (huella de sonido) y MusicBrainz (datos y búsqueda por nombre)."; color: #6b7280; font-size: 10px; wrap: word-wrap; }
@@ -712,14 +758,18 @@ export component MainWindow inherits Window {
                 padding: 20px;
                 spacing: 10px;
                 Text { text: "Ajustes"; color: #ffffff; font-size: 16px; font-weight: 700; }
-                set-scroll := ScrollView {
+                HorizontalLayout {
                     vertical-stretch: 1;
-                    VerticalLayout {
+                    spacing: 6px;
+                set-scroll := ScrollView {
+                    horizontal-stretch: 1;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    set-col := VerticalLayout {
                         width: set-scroll.visible-width;
                         spacing: 10px;
 
                         Text { text: "Biblioteca"; color: #ffffff; font-size: 14px; font-weight: 700; }
-                        Text { text: "Pulso recuerda estas carpetas y busca cambios en ellas (canciones nuevas, borradas o editadas) para mantener la lista al día."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        Text { width: set-scroll.visible-width; text: "Pulso recuerda estas carpetas y busca cambios en ellas (canciones nuevas, borradas o editadas) para mantener la lista al día."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
                         if root.roots.length == 0: Text { text: "Aún no hay carpetas."; color: #6b7280; font-size: 12px; }
                         for r in root.roots: Rectangle {
                             height: 32px;
@@ -741,7 +791,7 @@ export component MainWindow inherits Window {
                         }
 
                         Text { text: "Audio"; color: #ffffff; font-size: 14px; font-weight: 700; }
-                        Text { text: "Tamaño del búfer: si oyes cortes en el sonido, sube un nivel. Un búfer mayor aguanta mejor los tirones del equipo, pero la pausa y el volumen tardan un poco más en notarse. Se aplica desde la siguiente canción."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        Text { width: set-scroll.visible-width; text: "Tamaño del búfer: si oyes cortes en el sonido, sube un nivel. Un búfer mayor aguanta mejor los tirones del equipo, pero la pausa y el volumen tardan un poco más en notarse. Se aplica desde la siguiente canción."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
                         HorizontalLayout {
                             spacing: 8px;
                             TextButton { label: "Pequeño"; primary: root.audio-buffer == 4096; clicked => { root.set-buffer(4096); } }
@@ -749,21 +799,29 @@ export component MainWindow inherits Window {
                             TextButton { label: "Grande"; primary: root.audio-buffer == 16384; clicked => { root.set-buffer(16384); } }
                             TextButton { label: "Máximo"; primary: root.audio-buffer == 32768; clicked => { root.set-buffer(32768); } }
                         }
-                        Text { text: "Búfer actual: \{root.audio-buffer} tramas (unos \{round(root.audio-buffer / 48.0)} ms a 48 kHz). Cortes detectados en esta sesión: \{root.underruns}"; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
+                        Text { width: set-scroll.visible-width; text: "Búfer actual: \{root.audio-buffer} tramas (unos \{round(root.audio-buffer / 48.0)} ms a 48 kHz). Cortes detectados en esta sesión: \{root.underruns}"; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
 
                         Text { text: "Identificación de canciones (AcoustID)"; color: #ffffff; font-size: 14px; font-weight: 700; }
-                        Text { text: "Pega aquí tu clave de APLICACIÓN de AcoustID (gratuita, en acoustid.org/new-application). No es la «clave de usuario» que se ve al iniciar sesión. Se usa solo cuando pulsas «Identificar canción» en el lápiz de una fila."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        Text { width: set-scroll.visible-width; text: "Pega aquí tu clave de APLICACIÓN de AcoustID (gratuita, en acoustid.org/new-application). No es la «clave de usuario» que se ve al iniciar sesión. Se usa solo cuando pulsas «Identificar canción» en el lápiz de una fila."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
                         HorizontalLayout {
                             spacing: 8px;
                             LineEdit { placeholder-text: "Clave de aplicación de AcoustID"; text <=> root.acoustid-key; horizontal-stretch: 1; edited(t) => { root.save-acoustid(t); } }
                             TextButton { label: "Obtener clave"; width: 110px; clicked => { root.open-acoustid-page(); } }
                         }
-                        Text { text: root.acoustid-status; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
+                        Text { width: set-scroll.visible-width; text: root.acoustid-status; color: #8ab4ff; font-size: 12px; wrap: word-wrap; }
 
                         Text { text: "Créditos"; color: #ffffff; font-size: 14px; font-weight: 700; }
-                        Text { text: "Letras: LRCLIB (lrclib.net). Identificación por sonido: AcoustID (acoustid.org). Datos de música y búsqueda por nombre: MusicBrainz (musicbrainz.org). Más detalles y licencias en Ayuda → Créditos y licencias."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        Text { width: set-scroll.visible-width; text: "Letras: LRCLIB (lrclib.net). Identificación por sonido: AcoustID (acoustid.org). Datos de música y búsqueda por nombre: MusicBrainz (musicbrainz.org). Más detalles y licencias en Ayuda → Créditos y licencias."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+
+                        Text { text: "Restablecer"; color: #ffffff; font-size: 14px; font-weight: 700; }
+                        Text { width: set-scroll.visible-width; text: "Devuelve los tamaños de paneles y columnas, el orden, el búfer de audio, aleatorio y repetir, y la posición de la ventana a sus valores iniciales. No borra tu biblioteca, tus listas, tus letras ni tu clave de AcoustID."; color: #9aa0a6; font-size: 12px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            TextButton { label: "Restablecer ajustes…"; width: 190px; clicked => { root.reset-settings(); } }
+                        }
                     }
+                }                    VScroll { view-h: set-scroll.visible-height; content-h: set-col.preferred-height; pos <=> set-scroll.content-y; }
                 }
+
                 HorizontalLayout {
                     TextButton { label: "Cerrar"; width: 90px; clicked => { root.settings-open = false; } }
                 }
@@ -902,23 +960,31 @@ export component MainWindow inherits Window {
                             ht-ta := TouchArea { clicked => { root.help-topic = i; root.help-select(i); } }
                         }
                     }
-                    help-scroll := ScrollView {
+                    HorizontalLayout {
                         horizontal-stretch: 1;
-                        VerticalLayout {
-                            width: help-scroll.visible-width;
-                            spacing: 8px;
-                            for l in root.help-lines: VerticalLayout {
-                                if l.kind == 1: Text { text: l.text; color: #ffffff; font-size: 20px; font-weight: 700; wrap: word-wrap; }
-                                if l.kind == 2: Text { text: l.text; color: #8ab4ff; font-size: 15px; font-weight: 700; wrap: word-wrap; }
-                                if l.kind == 0: Text { text: l.text; color: #c4c7cc; font-size: 13px; wrap: word-wrap; }
-                                if l.kind == 3: HorizontalLayout {
-                                    spacing: 8px;
-                                    padding-left: 6px;
-                                    Text { text: "•"; color: #8ab4ff; font-size: 13px; width: 10px; vertical-alignment: top; }
-                                    Text { text: l.text; color: #c4c7cc; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+                        spacing: 6px;
+                        help-scroll := ScrollView {
+                            horizontal-stretch: 1;
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                            help-col := VerticalLayout {
+                                width: help-scroll.visible-width;
+                                spacing: 8px;
+                                padding-bottom: 20px;
+                                for l in root.help-lines: VerticalLayout {
+                                    if l.kind == 1: Text { width: help-scroll.visible-width; text: l.text; color: #ffffff; font-size: 20px; font-weight: 700; wrap: word-wrap; }
+                                    if l.kind == 2: Text { width: help-scroll.visible-width; text: l.text; color: #8ab4ff; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                                    if l.kind == 0: Text { width: help-scroll.visible-width; text: l.text; color: #c4c7cc; font-size: 13px; wrap: word-wrap; }
+                                    if l.kind == 3: HorizontalLayout {
+                                        width: help-scroll.visible-width;
+                                        spacing: 8px;
+                                        padding-left: 6px;
+                                        Text { text: "•"; color: #8ab4ff; font-size: 13px; width: 10px; vertical-alignment: top; }
+                                        Text { width: help-scroll.visible-width - 30px; text: l.text; color: #c4c7cc; font-size: 13px; wrap: word-wrap; }
+                                    }
                                 }
                             }
                         }
+                        VScroll { view-h: help-scroll.visible-height; content-h: help-col.preferred-height; pos <=> help-scroll.content-y; }
                     }
                 }
                 HorizontalLayout {

@@ -11,6 +11,10 @@ MP3, FLAC, OGG (Vorbis), AAC y M4A, ALAC (M4A sin pérdida) y WAV. Pulso incluye
 - Si una carpeta no está disponible (por ejemplo, un disco externo desconectado), Pulso la salta y **no borra nada**: cuando vuelva, todo seguirá en su sitio.
 - Si algún archivo no se puede leer, se anota en el registro (ver *Solución de problemas*) y el mensaje de estado lo avisa.
 
+## Archivos que no se pueden leer
+
+Si un archivo no se puede leer (está dañado, está incompleto o en realidad no es audio), Pulso lo anota y **no lo vuelve a intentar mientras no cambie**, para no perder tiempo en cada actualización. Los primeros aparecen, con el motivo, en **Ayuda → Acerca de y diagnóstico**, y la lista completa en el registro. Si lo reemplazas o lo arreglas, Pulso lo detecta solo.
+
 ## Quitar una carpeta
 
 **Ajustes → Biblioteca → Quitar** saca la carpeta y sus canciones de la biblioteca. **Tus archivos no se tocan.** Las listas conservan sus canciones y estas reaparecen si vuelves a agregar la carpeta.

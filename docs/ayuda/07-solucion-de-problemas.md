@@ -8,7 +8,7 @@ Todo está en la carpeta `%APPDATA%\Pulso` (en **Ayuda → Acerca de** hay un bo
 - `settings.txt`: tus ajustes (tamaños, orden, clave de AcoustID…).
 - `pulso.log`: el registro de actividad.
 
-Borrar `settings.txt` devuelve los ajustes a sus valores iniciales. Tu música nunca se guarda aquí.
+Para volver a los ajustes iniciales usa **Ajustes → Restablecer ajustes**: pide confirmación y no toca tu biblioteca, tus listas, tus letras ni tu clave de AcoustID. Tu música nunca se guarda aquí.
 
 ## El registro
 
@@ -20,6 +20,10 @@ Borrar `settings.txt` devuelve los ajustes a sus valores iniciales. Tu música n
 - Pulsa **Actualizar ahora**. El mensaje de estado indica cuántas canciones nuevas encontró y cuántas no pudo leer.
 - Si el archivo aún se estaba copiando cuando Pulso lo revisó, vuelve a actualizar al terminar la copia.
 
+## Pulso tarda en abrir o en actualizar la biblioteca
+
+Abre **Ayuda → Acerca de y diagnóstico**: muestra cuánto tardó la ventana en estar lista (y en qué fases), cuánto tardó la última actualización de la biblioteca y su desglose (recorrer las carpetas frente a leer etiquetas), y los archivos que no se pueden leer. Con esos datos se ve dónde se va el tiempo. Si hay muchos archivos ilegibles, revisa el motivo en el registro: suelen ser archivos dañados o que no son audio.
+
 ## Cortes en el sonido
 
 Sube el búfer en **Ajustes → Audio** (ver *Reproducción y audio*) y mira cuántos cortes cuenta.
@@ -30,7 +34,7 @@ Pulsa **Editar**, comprueba el artista y el título, y prueba **Buscar letra**. 
 
 ## La ventana quedó fuera de la pantalla
 
-Pulso comprueba al abrir que la posición guardada sigue visible y, si no, centra la ventana. Si algo va mal, borra `settings.txt`.
+Pulso comprueba al abrir que la posición guardada sigue visible y, si no, centra la ventana. Si algo va mal, usa **Ajustes → Restablecer ajustes**.
 
 ## La identificación falla
 

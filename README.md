@@ -6,6 +6,16 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Hito 1.7: ayuda legible, restablecer ajustes y diagnóstico del arranque y de la actualización
+- **Barra de desplazamiento propia, siempre visible**, en Ayuda, Ajustes y los resultados de identificación. Corregido un fallo por el que no se podía llegar al final de las páginas largas: el alto del texto que se ajusta al ancho se calculaba antes de ajustarlo y el recorrido quedaba corto.
+- **Ajustes → Restablecer ajustes**, con advertencia: devuelve tamaños, orden, búfer de audio, aleatorio/repetir y posición de la ventana a sus valores iniciales. Conserva la clave de AcoustID y no toca la biblioteca, las listas ni las letras.
+- **Ayuda** pasa al extremo derecho de la barra inferior, con **Ajustes** a su izquierda.
+- **Archivos que no se pueden leer:** se anotan y no se reintentan mientras no cambien (antes se volvían a leer en cada actualización, lo que podía costar decenas de segundos). *Acerca de y diagnóstico* los lista con el motivo.
+- **Escaneo:** ya no baja la prioridad de **disco** (solo la de procesador), que podía eternizarlo en un disco duro ocupado. Desglose de tiempos: recorrer carpetas frente a leer etiquetas.
+- **Arranque:** la biblioteca se carga cuando la ventana ya está a la vista, y el diagnóstico separa *crear la ventana* de *mostrarla*.
+- **Sugerencia de artista** cuando la etiqueta no sirve (vacía, solo números como «09», «<Desconocido>»): la primera carpeta debajo de tu carpeta de música, mostrada y avisada en el editor de etiquetas. La búsqueda automática de letras y la búsqueda por nombre ya no usan un artista inútil.
+- El mensaje del editor de etiquetas ocupa su propia línea.
+
 ## Hito 1.6: velocidad, estabilidad, ayuda integrada y segunda opción de identificación
 - **Ayuda dentro del programa** (botón *Ayuda*): páginas de uso, solución de problemas, créditos y licencias, y **Acerca de y diagnóstico** (versión, tiempo de arranque, de carga de la lista, última actualización de la biblioteca, búfer y cortes de audio, dónde están tus datos). Sin navegador: las páginas son los archivos de `docs/ayuda/`.
 - **Búsqueda por nombre en MusicBrainz** como segunda opción cuando AcoustID no identifica una canción (botón *Buscar por nombre*). Sin clave; respeta el límite de una consulta por segundo y se presenta con nombre, versión y contacto, como pide MusicBrainz. Los resultados salen en dos líneas con álbum, año, porcentaje y método.

@@ -16,4 +16,4 @@ Si aun así oyes cortes, sube el tamaño del búfer: **Pequeño, Normal, Grande 
 
 ## Prioridades
 
-La búsqueda de cambios en la biblioteca corre con prioridad baja de CPU y de disco, y el hilo que decodifica tiene prioridad algo mayor, para que la música tenga siempre preferencia.
+La búsqueda de cambios en la biblioteca corre con prioridad algo menor de procesador (no la de disco, para que no se eternice en un disco duro ocupado), y el hilo que decodifica tiene prioridad algo mayor, para que la música tenga siempre preferencia.

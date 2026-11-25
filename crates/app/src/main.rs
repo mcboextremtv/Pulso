@@ -55,7 +55,11 @@ struct State {
     view_ms: u128,
     view_count: usize,
     last_scan: String,
+    /// Desglose de la última actualización (recorrer carpetas / leer etiquetas)
+    last_scan_detail: String,
     renderer: String,
+    phase_new_ms: u128,
+    phase_show_ms: u128,
     /// Qué se está confirmando en el diálogo de confirmación
     confirm: ConfirmKind,
     input: InputKind,
@@ -103,6 +107,7 @@ enum ConfirmKind {
     None,
     DeleteList,
     RemoveRoot(String),
+    ResetSettings,
 }
 
 fn cur_id(g: &State) -> Option<i64> {
@@ -372,8 +377,8 @@ fn secs(ms: u64) -> String {
 /// Anota en el registro lo que encontró un escaneo y los archivos que no pudo leer.
 fn log_scan(root: &str, s: &ScanStats) {
     log::info(&format!(
-        "escaneo de {root}: {} nuevas o cambiadas, {} sin cambios, {} eliminadas, {} con error, en {} ms",
-        s.added_or_updated, s.unchanged, s.removed, s.failed, s.millis
+        "escaneo de {root}: {} nuevas o cambiadas, {} sin cambios, {} eliminadas, {} con error ({} ya conocidos), en {} ms (recorrer {} ms, leer etiquetas {} ms)",
+        s.added_or_updated, s.unchanged, s.removed, s.failed, s.failed_known, s.millis, s.walk_ms, s.read_ms
     ));
     for f in &s.failures {
         log::error(&format!("no se pudo leer {f}"));
@@ -398,6 +403,8 @@ fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
         let msg = match &result {
             Ok(s) => {
                 log_scan(&root.to_string_lossy(), s);
+                st.lock_safe().last_scan_detail =
+                    format!("recorrer carpetas {}, leer etiquetas {}", secs(s.walk_ms), secs(s.read_ms));
                 let errs = if s.failed > 0 { format!(", {} con error (ver registro)", s.failed) } else { String::new() };
                 format!(
                     "Listo: {} nuevas o actualizadas, {} sin cambios, {} eliminadas{errs} — {}",
@@ -442,6 +449,7 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
         };
         say(ui.clone(), "Buscando cambios en tu música…".into());
         let (mut unavailable, mut added, mut removed, mut failed, mut checked) = (0, 0, 0, 0, 0);
+        let (mut walk_ms, mut read_ms) = (0u64, 0u64);
         for root in &roots {
             let path = PathBuf::from(root);
             if !path.is_dir() {
@@ -464,6 +472,8 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
                     added += s.added_or_updated;
                     removed += s.removed;
                     failed += s.failed;
+                    walk_ms += s.walk_ms;
+                    read_ms += s.read_ms;
                     checked += s.added_or_updated + s.unchanged;
                 }
                 Err(e) => log::error(&format!("el escaneo de {root} falló: {e}")),
@@ -484,7 +494,11 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
             format!("Sin cambios ({checked} canciones revisadas).{notes} — {}", secs(took))
         };
         log::info(&format!("actualización de la biblioteca: {summary}"));
-        st.lock_safe().last_scan = summary.clone();
+        {
+            let mut g = st.lock_safe();
+            g.last_scan = summary.clone();
+            g.last_scan_detail = format!("recorrer carpetas {}, leer etiquetas {}", secs(walk_ms), secs(read_ms));
+        }
         // Al abrir solo se muestra algo si hubo cambios o problemas; a mano, siempre.
         say(ui.clone(), if changed || manual || !notes.is_empty() { summary } else { String::new() });
         if changed {
@@ -500,12 +514,18 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
 // ---------------------------------------------------------------------------
 
 /// Artista y título para buscar: las etiquetas si existen; si no, se deduce del nombre.
-fn names_for(t: &Track) -> (String, String) {
-    if !t.artist.is_empty() {
-        (t.artist.clone(), t.title.clone())
-    } else {
-        lyrics::guess_artist_title(&t.title)
+fn names_for(t: &Track, use_folder_hint: bool) -> (String, String) {
+    if !lyrics::is_junk_artist(&t.artist) {
+        return (t.artist.clone(), t.title.clone());
     }
+    // Etiqueta de artista vacía o inútil («09», «<Desconocido>»): se deduce del nombre del archivo…
+    let (artist, title) = lyrics::guess_artist_title(&t.title);
+    if !artist.is_empty() || !use_folder_hint {
+        return (artist, title);
+    }
+    // …y, solo cuando el usuario lo va a ver y corregir, de la carpeta del artista.
+    let roots = Library::open(&paths::db_path()).and_then(|l| l.roots()).unwrap_or_default();
+    (lyrics::artist_hint_from_path(&t.path, &roots).unwrap_or_default(), title)
 }
 
 /// Muestra `text` como letra de la pista actual (sincronizada o plana).
@@ -534,7 +554,7 @@ fn load_lyrics(t: &Track) -> Result<String, String> {
     if let Some(text) = lyrics::load_local(&path) {
         return Ok(text);
     }
-    let (artist, title) = names_for(t);
+    let (artist, title) = names_for(t, false); // la búsqueda automática nunca usa suposiciones por carpeta
     if artist.is_empty() {
         return Err("Sin letra. Pulsa «Editar» para buscarla o pegarla.".into());
     }
@@ -762,9 +782,10 @@ fn about_markdown(st: &State, ui: &MainWindow) -> String {
          - Proyecto: https://github.com/mcboextremtv/Pulso\n\n\
          ## Diagnóstico de esta sesión\n\n\
          - Dibujo: {renderer}\n\
-         - Arranque: la ventana estuvo lista en {startup} ms\n\
+         - Arranque: la ventana estuvo lista en {startup} ms (crear la ventana {phase_new} ms, mostrarla {phase_show} ms)\n\
          - Biblioteca: {total} canciones en total; la lista que ves ({shown}) se cargó en {view_ms} ms\n\
          - Última actualización de la biblioteca: {scan}\n\
+         - Desglose de esa actualización: {scan_detail}\n\
          - Audio: búfer de {buffer} tramas; cortes en esta sesión: {cuts}\n\
          - Carpeta de datos: {data}\n\
          - Registro de actividad: {log}\n\n\
@@ -772,7 +793,10 @@ fn about_markdown(st: &State, ui: &MainWindow) -> String {
          - Pulso se presenta ante LRCLIB, AcoustID y MusicBrainz como: {ua}\n",
         version = env!("CARGO_PKG_VERSION"),
         renderer = if st.renderer.is_empty() { "—" } else { st.renderer.as_str() },
+        scan_detail = if st.last_scan_detail.is_empty() { "—".to_string() } else { st.last_scan_detail.clone() },
         startup = st.startup_ms,
+        phase_new = st.phase_new_ms,
+        phase_show = st.phase_show_ms,
         total = ui.get_library_count(),
         shown = st.view_count,
         view_ms = st.view_ms,
@@ -781,7 +805,27 @@ fn about_markdown(st: &State, ui: &MainWindow) -> String {
         data = paths::data_dir().display(),
         log = log::log_path().display(),
         ua = pulso_core::USER_AGENT,
-    )
+    ) + &unreadable_markdown()
+}
+
+/// Parte de «Acerca de» con los archivos que no se pudieron leer (se consulta la base de datos).
+fn unreadable_markdown() -> String {
+    let Ok((count, list)) = Library::open(&paths::db_path()).and_then(|l| l.skipped_files(6)) else {
+        return String::new();
+    };
+    if count == 0 {
+        return String::new();
+    }
+    let mut md = format!(
+        "\n## Archivos que no se pueden leer\n\n\
+         Son {count}. Pulso no los vuelve a intentar mientras no cambien; los primeros, con el motivo:\n\n"
+    );
+    for (path, reason) in list {
+        let reason: String = reason.chars().take(90).collect();
+        md.push_str(&format!("- {path} — {reason}\n"));
+    }
+    md.push_str("\nLa lista completa está en el registro de actividad.\n");
+    md
 }
 
 /// Muestra los resultados de una identificación en el diálogo de etiquetas.
@@ -843,6 +887,7 @@ fn main() {
             panic!("no se pudo crear la ventana: {e}");
         }
     };
+    let phase_new_ms = t0.elapsed().as_millis(); // lo que tardó en crearse la ventana (dibujo, tipografías…)
     let bench = std::env::var_os("PULSO_BENCH").is_some();
     let player: PlayerRef = Arc::new(Player::new());
 
@@ -1111,7 +1156,7 @@ fn main() {
         }
     });
     ui.on_confirm_accepted({
-        let (w, st) = (ui.as_weak(), st.clone());
+        let (w, st, p) = (ui.as_weak(), st.clone(), player.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
             ui.set_confirm_open(false);
@@ -1119,6 +1164,41 @@ fn main() {
             let (weak, st) = (w.clone(), st.clone());
             match kind {
                 ConfirmKind::None => {}
+                ConfirmKind::ResetSettings => {
+                    // Se conserva la clave de AcoustID, que el usuario pegó a mano.
+                    let cfg = Settings { acoustid_key: ui.get_acoustid_key().to_string(), ..Settings::default() };
+                    if let Err(e) = cfg.save() {
+                        log::error(&format!("no se pudieron restablecer los ajustes: {e}"));
+                    }
+                    log::info("ajustes restablecidos por el usuario");
+                    ui.set_sidebar_w(cfg.sidebar_w);
+                    ui.set_lyrics_w(cfg.lyrics_w);
+                    ui.set_title_w(cfg.title_w);
+                    ui.set_artist_w(cfg.artist_w);
+                    ui.set_sort_col(cfg.sort_col.clone().into());
+                    ui.set_sort_desc(cfg.sort_desc);
+                    ui.set_group_artist(cfg.group_artist);
+                    ui.set_audio_buffer(cfg.audio_buffer as i32);
+                    ui.set_sidebar_mode(cfg.sidebar_mode.clone().into());
+                    ui.set_auto_scan(cfg.auto_scan);
+                    ui.set_shuffle(cfg.shuffle);
+                    ui.set_repeat(cfg.repeat as i32);
+                    p.set_buffer(cfg.audio_buffer);
+                    {
+                        let mut g = st.lock_safe();
+                        g.mode = cfg.sidebar_mode.clone();
+                        g.sort_col = cfg.sort_col.clone();
+                        g.sort_desc = cfg.sort_desc;
+                        g.group = cfg.group_artist;
+                        g.shuffle = cfg.shuffle;
+                        g.repeat = cfg.repeat;
+                        g.order_gen = u64::MAX;
+                    }
+                    ui.window().set_maximized(false);
+                    apply_window_geometry(&ui, &cfg);
+                    ui.set_status_text("Ajustes restablecidos a sus valores iniciales.".into());
+                    refresh_view(weak, st);
+                }
                 ConfirmKind::DeleteList => {
                     let id = ui.get_selected_playlist() as i64;
                     ui.set_selected_playlist(-1);
@@ -1146,6 +1226,19 @@ fn main() {
                     });
                 }
             }
+        }
+    });
+    ui.on_reset_settings({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            st.lock_safe().confirm = ConfirmKind::ResetSettings;
+            ui.set_confirm_text(
+                "¿Restablecer los ajustes? Los tamaños de paneles y columnas, el orden, el búfer de audio, aleatorio y repetir, y la posición de la ventana vuelven a sus valores iniciales. Tu biblioteca, tus listas, tus letras y tu clave de AcoustID no se tocan."
+                    .into(),
+            );
+            ui.set_confirm_button("Restablecer".into());
+            ui.set_confirm_open(true);
         }
     });
     ui.on_add_row({
@@ -1410,7 +1503,7 @@ fn main() {
         move || {
             let Some(ui) = w.upgrade() else { return };
             let Some(tr) = st.lock_safe().current.clone() else { return };
-            let (artist, title) = names_for(&tr);
+            let (artist, title) = names_for(&tr, true);
             ui.set_edit_name(format!("Pista: {}", tr.title).into());
             ui.set_edit_artist(artist.into());
             ui.set_edit_title(title.into());
@@ -1484,10 +1577,32 @@ fn main() {
             let Some(ui) = w.upgrade() else { return };
             let Some(tr) = st.lock_safe().view.get(index.max(0) as usize).cloned() else { return };
             ui.set_tags_title(tr.title.clone().into());
-            ui.set_tags_artist(tr.artist.clone().into());
             ui.set_tags_album(tr.album.clone().into());
             ui.set_tags_path(tr.path.clone().into());
-            ui.set_tags_status("Los cambios se escriben dentro del archivo de música.".into());
+            if lyrics::is_junk_artist(&tr.artist) {
+                // El artista de la etiqueta no sirve («09», vacío…): se sugiere el de la carpeta, a la vista.
+                let roots = Library::open(&paths::db_path()).and_then(|l| l.roots()).unwrap_or_default();
+                match lyrics::artist_hint_from_path(&tr.path, &roots) {
+                    Some(hint) => {
+                        ui.set_tags_artist(hint.clone().into());
+                        let why = if tr.artist.trim().is_empty() {
+                            "La etiqueta de artista está vacía".to_string()
+                        } else {
+                            format!("La etiqueta de artista no sirve («{}»)", tr.artist.trim())
+                        };
+                        ui.set_tags_status(
+                            format!("{why}. Se sugiere «{hint}» por la carpeta donde está la canción: revísalo.").into(),
+                        );
+                    }
+                    None => {
+                        ui.set_tags_artist("".into());
+                        ui.set_tags_status("Los cambios se escriben dentro del archivo de música.".into());
+                    }
+                }
+            } else {
+                ui.set_tags_artist(tr.artist.clone().into());
+                ui.set_tags_status("Los cambios se escriben dentro del archivo de música.".into());
+            }
             ui.set_tags_candidates(model(vec![]));
             ui.set_tags_open(true);
             {
@@ -1587,16 +1702,25 @@ fn main() {
         }
     });
 
-    refresh_folders(ui.as_weak());
-    refresh_playlists(ui.as_weak());
-    refresh_roots(ui.as_weak());
-    refresh_view(ui.as_weak(), st.clone());
-    if cfg.auto_scan {
-        rescan_all(ui.as_weak(), st.clone(), false); // en segundo plano; solo relee lo que cambió
+    // La biblioteca se carga cuando la ventana ya está a la vista: así el arranque no compite por el
+    // disco y el procesador con la propia ventana (en equipos de 2 núcleos con disco duro se nota).
+    {
+        let (weak, st, auto_scan) = (ui.as_weak(), st.clone(), cfg.auto_scan);
+        slint::Timer::single_shot(Duration::from_millis(40), move || {
+            refresh_folders(weak.clone());
+            refresh_playlists(weak.clone());
+            refresh_roots(weak.clone());
+            refresh_view(weak.clone(), st.clone());
+            if auto_scan {
+                rescan_all(weak, st, false); // en segundo plano; solo relee lo que cambió
+            }
+        });
     }
 
     // Tiempo de arranque (se muestra en Ayuda → Acerca de y diagnóstico).
+    let phase_show_cell = Arc::new(AtomicU64::new(0));
     {
+        let phase_show_cell = phase_show_cell.clone();
         let st = st.clone();
         let renderer = renderer.clone();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
@@ -1605,8 +1729,13 @@ fn main() {
                 let mut g = st.lock_safe();
                 g.startup_ms = ms;
                 g.renderer = renderer.clone();
+                g.phase_new_ms = phase_new_ms;
+                g.phase_show_ms = phase_show_cell.load(Ordering::SeqCst) as u128;
             }
-            log::info(&format!("ventana lista en {ms} ms (dibujo: {renderer})"));
+            log::info(&format!(
+                "ventana lista en {ms} ms (crear {phase_new_ms} ms, mostrar {} ms; dibujo: {renderer})",
+                phase_show_cell.load(Ordering::SeqCst)
+            ));
             if bench {
                 eprintln!("[bench] ventana lista en {ms} ms (dibujo: {renderer})");
             }
@@ -1624,8 +1753,10 @@ fn main() {
             slint::CloseRequestResponse::HideWindow
         }
     });
+    let show_timer = Instant::now();
     let _ = ui.show();
     apply_window_geometry(&ui, &cfg); // otra vez, ya con la ventana creada y su escala real
+    phase_show_cell.store(show_timer.elapsed().as_millis() as u64, Ordering::SeqCst);
     ui.run().expect("error en la interfaz");
     log::info("Pulso cerrado");
 }

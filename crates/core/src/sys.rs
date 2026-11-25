@@ -19,13 +19,14 @@ mod win {
     }
 }
 
-/// Pone el hilo actual en el modo «segundo plano» de Windows: baja su prioridad de CPU **y de disco**,
-/// para que escanear la biblioteca no interfiera con la música ni con la ventana.
+/// Baja un poco la prioridad de CPU del hilo actual (no la de disco): así escanear la biblioteca
+/// no le quita tiempo a la música ni a la ventana, sin que el escaneo se vuelva eterno en un disco
+/// duro ocupado (la prioridad de disco «muy baja» lo hacía esperar detrás de todo lo demás).
 #[cfg(windows)]
 pub fn lower_current_thread_priority() {
-    // THREAD_MODE_BACKGROUND_BEGIN = 0x00010000
+    // THREAD_PRIORITY_BELOW_NORMAL = -1
     unsafe {
-        win::SetThreadPriority(win::GetCurrentThread(), 0x0001_0000);
+        win::SetThreadPriority(win::GetCurrentThread(), -1);
     }
 }
 #[cfg(not(windows))]

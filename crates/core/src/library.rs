@@ -32,11 +32,16 @@ pub struct ScanStats {
     pub added_or_updated: usize,
     pub unchanged: usize,
     pub removed: usize,
+    /// Archivos que no se pudieron leer (los de ahora y los ya conocidos).
     pub failed: usize,
-    /// Los primeros archivos que no se pudieron leer, con el motivo (para el registro).
+    /// De los anteriores, los que ya habían fallado y no se volvieron a leer (no han cambiado).
+    pub failed_known: usize,
+    /// Los primeros archivos que fallaron por primera vez, con el motivo (para el registro).
     pub failures: Vec<String>,
-    /// Lo que tardó el escaneo.
+    /// Lo que tardó el escaneo, y su desglose: recorrer las carpetas y leer etiquetas.
     pub millis: u64,
+    pub walk_ms: u64,
+    pub read_ms: u64,
 }
 
 /// Lee las etiquetas de un archivo (sin tocar la base de datos).
@@ -146,22 +151,31 @@ impl Library {
              );
              CREATE INDEX IF NOT EXISTS idx_items_path ON playlist_items(path);
              -- Carpetas de música del usuario (para actualizarlas al abrir y administrarlas)
-             CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);
+             -- Archivos que no se pudieron leer: no se reintentan hasta que cambien (fecha de modificación)
+             CREATE TABLE IF NOT EXISTS skipped (
+                 path   TEXT PRIMARY KEY,
+                 mtime  INTEGER NOT NULL,
+                 reason TEXT NOT NULL
+             );",
         )?;
         Ok(Self { conn })
     }
 
     /// Escanea `root` recursivamente. `progress` recibe el nº de archivos revisados.
-    /// Solo relee las etiquetas de lo nuevo o modificado.
+    /// Solo relee las etiquetas de lo nuevo o modificado. Un archivo que no se puede leer se anota
+    /// y no se reintenta mientras no cambie: releerlo en cada escaneo puede costar muchísimo.
     pub fn scan(&mut self, root: &Path, mut progress: impl FnMut(usize)) -> Result<ScanStats> {
         let t0 = std::time::Instant::now();
         // Un disco desconectado no debe vaciar la biblioteca: sin carpeta, no se toca nada.
         if !root.is_dir() {
             return Err(format!("la carpeta no está disponible: {}", root.display()).into());
         }
+        let t_walk = std::time::Instant::now();
         let files = collect_audio_files(root);
+        let walk_ms = t_walk.elapsed().as_millis() as u64;
 
-        // Lo que ya se conoce de esta carpeta, en una sola consulta (prefijo exacto con separador:
+        // Lo que ya se conoce de esta carpeta, en una consulta cada cosa (prefijo exacto con separador:
         // «D:\Música» no debe alcanzar a «D:\Música Vieja»). Lo que no aparezca en el disco sobra.
         let prefix = with_separator(&root.to_string_lossy());
         let mut stale: HashMap<String, i64> = {
@@ -169,8 +183,14 @@ impl Library {
             let rows = q.query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             rows.filter_map(|r| r.ok()).collect()
         };
+        let mut skipped: HashMap<String, i64> = {
+            let mut q = self.conn.prepare("SELECT path, mtime FROM skipped WHERE substr(path, 1, length(?1)) = ?1")?;
+            let rows = q.query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
 
-        let mut stats = ScanStats::default();
+        let mut stats = ScanStats { walk_ms, ..Default::default() };
+        let mut read_time = std::time::Duration::ZERO;
         let tx = self.conn.transaction()?;
         {
             let mut upsert = tx.prepare(
@@ -179,20 +199,34 @@ impl Library {
                  ON CONFLICT(path) DO UPDATE SET title=?2, artist=?3, album=?4,
                      duration_ms=?5, mtime=?6",
             )?;
+            let mut mark_bad = tx.prepare(
+                "INSERT INTO skipped (path, mtime, reason) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path) DO UPDATE SET mtime=?2, reason=?3",
+            )?;
             for (i, (file, mtime)) in files.iter().enumerate() {
                 let path_s = file.to_string_lossy().into_owned();
                 if stale.remove(&path_s) == Some(*mtime) {
                     stats.unchanged += 1;
+                } else if skipped.remove(&path_s) == Some(*mtime) {
+                    // Ya falló antes y no ha cambiado: no se vuelve a leer.
+                    stats.failed += 1;
+                    stats.failed_known += 1;
                 } else {
-                    match read_tags(file) {
+                    let t = std::time::Instant::now();
+                    let res = read_tags(file);
+                    read_time += t.elapsed();
+                    match res {
                         Ok(t) => {
                             upsert.execute(params![
                                 path_s, t.title, t.artist, t.album, t.duration_ms as i64, mtime
                             ])?;
                             stats.added_or_updated += 1;
+                            // Si antes estaba anotado como ilegible y ahora se leyó, deja de estarlo.
+                            tx.execute("DELETE FROM skipped WHERE path = ?1", [&path_s])?;
                         }
                         Err(e) => {
                             stats.failed += 1;
+                            mark_bad.execute(params![path_s, mtime, e.to_string()])?;
                             if stats.failures.len() < 10 {
                                 stats.failures.push(format!("{}: {e}", file.display()));
                             }
@@ -206,9 +240,22 @@ impl Library {
             tx.execute("DELETE FROM tracks WHERE path = ?1", [gone])?;
             stats.removed += 1;
         }
+        // Archivos anotados como ilegibles que ya no existen.
+        for gone in skipped.keys() {
+            tx.execute("DELETE FROM skipped WHERE path = ?1", [gone])?;
+        }
         tx.commit()?;
+        stats.read_ms = read_time.as_millis() as u64;
         stats.millis = t0.elapsed().as_millis() as u64;
         Ok(stats)
+    }
+
+    /// Cuántos archivos están anotados como ilegibles, y los primeros con su motivo.
+    pub fn skipped_files(&self, limit: usize) -> Result<(usize, Vec<(String, String)>)> {
+        let count: i64 = self.conn.query_row("SELECT COUNT(*) FROM skipped", [], |r| r.get(0))?;
+        let mut q = self.conn.prepare("SELECT path, reason FROM skipped ORDER BY path COLLATE NOCASE LIMIT ?1")?;
+        let rows = q.query_map([limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok((count as usize, rows.filter_map(|r| r.ok()).collect()))
     }
 
     /// Busca en título, artista y álbum. Cadena vacía = toda la biblioteca.
@@ -317,6 +364,7 @@ impl Library {
         let prefix = with_separator(base);
         let tx = self.conn.transaction()?;
         let n = tx.execute("DELETE FROM tracks WHERE substr(path, 1, length(?1)) = ?1", [&prefix])?;
+        tx.execute("DELETE FROM skipped WHERE substr(path, 1, length(?1)) = ?1", [&prefix])?;
         tx.execute("DELETE FROM roots WHERE path = ?1", [base])?;
         tx.commit()?;
         Ok(n)
@@ -771,5 +819,44 @@ mod tests {
         let q = TrackQuery { text: "", folder_prefix: "", playlist: Some(a), sort_col: "", desc: false, group_by_artist: false, limit: 100_000 };
         assert_eq!(lib.query_tracks(&q).unwrap().len(), 5000);
         assert!(t0.elapsed() < std::time::Duration::from_secs(5), "demasiado lento: {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn unreadable_files_are_remembered_until_they_change() {
+        let dir = std::env::temp_dir().join(format!("pulso-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("bueno.wav"), silent_wav(1)).unwrap();
+        fs::write(dir.join("roto.wav"), b"esto no es un archivo de audio").unwrap();
+
+        let mut lib = Library::open_in_memory().unwrap();
+        let s1 = lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!((s1.added_or_updated, s1.failed, s1.failed_known), (1, 1, 0));
+        assert_eq!(s1.failures.len(), 1);
+
+        // Segunda vez: sigue contando como ilegible, pero no se vuelve a leer.
+        let s2 = lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!((s2.unchanged, s2.failed, s2.failed_known), (1, 1, 1));
+        assert!(s2.failures.is_empty() && s2.read_ms == 0);
+        let (count, list) = lib.skipped_files(5).unwrap();
+        assert_eq!(count, 1);
+        assert!(list[0].0.ends_with("roto.wav") && !list[0].1.is_empty());
+
+        // Si el archivo cambia, se vuelve a intentar (y esta vez se arregla).
+        fs::write(dir.join("roto.wav"), silent_wav(1)).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::OpenOptions::new().write(true).open(dir.join("roto.wav")).unwrap().set_modified(later).unwrap();
+        let s3 = lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!((s3.added_or_updated, s3.failed), (1, 0));
+        assert_eq!(lib.skipped_files(5).unwrap().0, 0);
+
+        // Un archivo anotado que desaparece también se olvida.
+        fs::write(dir.join("otro.wav"), b"basura").unwrap();
+        lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!(lib.skipped_files(5).unwrap().0, 1);
+        fs::remove_file(dir.join("otro.wav")).unwrap();
+        lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!(lib.skipped_files(5).unwrap().0, 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
