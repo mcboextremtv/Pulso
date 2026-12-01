@@ -6,6 +6,13 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.8.0 (nueva numeración X.C.D, ver `docs/versiones.md`)
+- **Lista completa de archivos con problemas:** `archivos-con-problemas.txt` en la carpeta de datos, con la ruta de cada archivo y el motivo; se rehace en cada revisión. Antes solo se anotaban los 10 primeros de cada revisión en el registro, pese a que la ayuda decía lo contrario. Ahora el registro anota todos.
+- **Motivos más precisos:** si el contenido no corresponde a la extensión (p. ej. un M4A guardado como `.mp3`), lo dice.
+- **Guardar etiquetas:** si falla, el mensaje explica la causa probable y el registro anota el formato real y los primeros bytes del archivo.
+- **Acerca de y diagnóstico** indica cuándo la revisión de la biblioteca está en curso.
+- Los archivos con etiquetas ilegibles siguen sin aparecer en la biblioteca (decidido: evita riesgos de cuelgue).
+
 ## Hito 1.7: ayuda legible, restablecer ajustes y diagnóstico del arranque y de la actualización
 - **Barra de desplazamiento propia, siempre visible**, en Ayuda, Ajustes y los resultados de identificación. Corregido un fallo por el que no se podía llegar al final de las páginas largas: el alto del texto que se ajusta al ancho se calculaba antes de ajustarlo y el recorrido quedaba corto.
 - **Ajustes → Restablecer ajustes**, con advertencia: devuelve tamaños, orden, búfer de audio, aleatorio/repetir y posición de la ventana a sus valores iniciales. Conserva la clave de AcoustID y no toca la biblioteca, las listas ni las letras.

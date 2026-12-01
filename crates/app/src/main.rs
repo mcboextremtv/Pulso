@@ -57,6 +57,8 @@ struct State {
     last_scan: String,
     /// Desglose de la última actualización (recorrer carpetas / leer etiquetas)
     last_scan_detail: String,
+    /// Hay una revisión de la biblioteca en marcha
+    scanning: bool,
     renderer: String,
     phase_new_ms: u128,
     phase_show_ms: u128,
@@ -370,6 +372,29 @@ fn refresh_all(ui: Weak<MainWindow>, st: Shared) {
     refresh_view(ui, st);
 }
 
+/// Escribe la lista COMPLETA de archivos que Pulso no pudo leer en «archivos-con-problemas.txt»
+/// (carpeta de datos). Se rehace en cada revisión, así que siempre está al día.
+fn write_problem_list() {
+    let path = paths::data_dir().join("archivos-con-problemas.txt");
+    match Library::open(&paths::db_path()).and_then(|l| l.skipped_files(1_000_000)) {
+        Ok((0, _)) => {
+            let _ = std::fs::remove_file(&path);
+        }
+        Ok((n, list)) => {
+            let mut t = format!(
+                "Archivos que Pulso no pudo leer: {n}\r\n(se actualiza en cada revisión de la biblioteca)\r\n\r\n"
+            );
+            for (p, reason) in list {
+                t.push_str(&format!("{p}\r\n    motivo: {reason}\r\n\r\n"));
+            }
+            if let Err(e) = std::fs::write(&path, t) {
+                log::error(&format!("no se pudo escribir la lista de archivos con problemas: {e}"));
+            }
+        }
+        Err(e) => log::error(&format!("no se pudo consultar los archivos con problemas: {e}")),
+    }
+}
+
 fn secs(ms: u64) -> String {
     format!("{:.1} s", ms as f64 / 1000.0)
 }
@@ -383,10 +408,15 @@ fn log_scan(root: &str, s: &ScanStats) {
     for f in &s.failures {
         log::error(&format!("no se pudo leer {f}"));
     }
+    let more = s.failed.saturating_sub(s.failed_known + s.failures.len());
+    if more > 0 {
+        log::error(&format!("…y {more} archivos más no se pudieron leer (lista completa: archivos-con-problemas.txt)"));
+    }
 }
 
 /// Agrega una carpeta a la biblioteca (se recuerda) y la escanea.
 fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
+    st.lock_safe().scanning = true;
     thread::spawn(move || {
         sys::lower_current_thread_priority(); // el escaneo no debe quitarle recursos a la música
         let w = ui.clone();
@@ -405,7 +435,7 @@ fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
                 log_scan(&root.to_string_lossy(), s);
                 st.lock_safe().last_scan_detail =
                     format!("recorrer carpetas {}, leer etiquetas {}", secs(s.walk_ms), secs(s.read_ms));
-                let errs = if s.failed > 0 { format!(", {} con error (ver registro)", s.failed) } else { String::new() };
+                let errs = if s.failed > 0 { format!(", {} con error (lista en Ayuda → Acerca de)", s.failed) } else { String::new() };
                 format!(
                     "Listo: {} nuevas o actualizadas, {} sin cambios, {} eliminadas{errs} — {}",
                     s.added_or_updated,
@@ -419,7 +449,12 @@ fn scan_folder(ui: Weak<MainWindow>, st: Shared, root: PathBuf) {
                 format!("Error al escanear: {e}")
             }
         };
-        st.lock_safe().last_scan = msg.clone();
+        {
+            let mut g = st.lock_safe();
+            g.last_scan = msg.clone();
+            g.scanning = false;
+        }
+        write_problem_list();
         say(ui.clone(), msg);
         refresh_all(ui, st);
     });
@@ -448,6 +483,7 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
             }
         };
         say(ui.clone(), "Buscando cambios en tu música…".into());
+        st.lock_safe().scanning = true;
         let (mut unavailable, mut added, mut removed, mut failed, mut checked) = (0, 0, 0, 0, 0);
         let (mut walk_ms, mut read_ms) = (0u64, 0u64);
         for root in &roots {
@@ -483,7 +519,7 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
         let changed = added + removed > 0;
         let mut notes = String::new();
         if failed > 0 {
-            notes.push_str(&format!(" {failed} archivo(s) no se pudieron leer (ver registro)."));
+            notes.push_str(&format!(" {failed} archivo(s) no se pudieron leer (lista en Ayuda → Acerca de)."));
         }
         if unavailable > 0 {
             notes.push_str(&format!(" {unavailable} carpeta(s) no disponible(s)."));
@@ -493,10 +529,12 @@ fn rescan_all(ui: Weak<MainWindow>, st: Shared, manual: bool) {
         } else {
             format!("Sin cambios ({checked} canciones revisadas).{notes} — {}", secs(took))
         };
+        write_problem_list();
         log::info(&format!("actualización de la biblioteca: {summary}"));
         {
             let mut g = st.lock_safe();
             g.last_scan = summary.clone();
+            g.scanning = false;
             g.last_scan_detail = format!("recorrer carpetas {}, leer etiquetas {}", secs(walk_ms), secs(read_ms));
         }
         // Al abrir solo se muestra algo si hubo cambios o problemas; a mano, siempre.
@@ -770,8 +808,10 @@ fn open_path(path: &Path) {
 
 /// Texto de «Acerca de y diagnóstico»: versión, licencia y lo que midió Pulso en esta sesión.
 fn about_markdown(st: &State, ui: &MainWindow) -> String {
-    let scan = if st.last_scan.is_empty() {
-        "todavía no se ha ejecutado en esta sesión".to_string()
+    let scan = if st.scanning {
+        "en curso: buscando cambios… (vuelve a abrir esta página cuando termine para ver el resultado)".to_string()
+    } else if st.last_scan.is_empty() {
+        "no hizo falta o no hay carpetas que revisar en esta sesión".to_string()
     } else {
         st.last_scan.clone()
     };
@@ -824,7 +864,7 @@ fn unreadable_markdown() -> String {
         let reason: String = reason.chars().take(90).collect();
         md.push_str(&format!("- {path} — {reason}\n"));
     }
-    md.push_str("\nLa lista completa está en el registro de actividad.\n");
+    md.push_str("\nLa lista completa, con la ruta de cada archivo, está en «archivos-con-problemas.txt» (botón «Abrir carpeta de datos»).\n");
     md
 }
 
@@ -1639,6 +1679,19 @@ fn main() {
                         p.pause();
                     }
                 }
+                // Si falla, se explica en castellano y se anota en el registro qué había dentro del archivo.
+                let err_text: String = match &result {
+                    Err(e) => {
+                        let raw = e.to_string();
+                        log::error(&format!(
+                            "no se pudieron guardar las etiquetas de {}: {raw} ({})",
+                            tr.path,
+                            pulso_core::library::describe_head(Path::new(&tr.path))
+                        ));
+                        pulso_core::library::explain_save_error(Path::new(&tr.path), &raw)
+                    }
+                    Ok(()) => String::new(),
+                };
                 let _ = weak.upgrade_in_event_loop(move |ui| match result {
                     Ok(()) => {
                         ui.set_tags_open(false);
@@ -1654,7 +1707,7 @@ fn main() {
                         }
                         refresh_view(ui.as_weak(), st.clone());
                     }
-                    Err(e) => ui.set_tags_status(format!("No se pudo guardar: {e}").into()),
+                    Err(_) => ui.set_tags_status(err_text.into()),
                 });
             });
         }

@@ -16,6 +16,7 @@ Estas mismas páginas se muestran dentro del programa, en **Ayuda** (abajo a la 
 ## Para quien publica o mantiene el proyecto
 
 - [Firma y distribución en Windows](firma-y-distribucion.md)
+- [Numeración de versiones y pendientes](versiones.md)
 - `THIRD-PARTY-LICENSES.txt` (en la raíz): licencias completas de los componentes de terceros.
   Se regenera con `python3 tools/gen_licenses.py` cuando cambian las dependencias.
 - `tools/gen_licenses.py` también regenera la página de créditos de la ayuda.

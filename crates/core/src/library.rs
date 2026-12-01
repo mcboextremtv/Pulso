@@ -36,7 +36,7 @@ pub struct ScanStats {
     pub failed: usize,
     /// De los anteriores, los que ya habían fallado y no se volvieron a leer (no han cambiado).
     pub failed_known: usize,
-    /// Los primeros archivos que fallaron por primera vez, con el motivo (para el registro).
+    /// Archivos que fallaron por primera vez en este escaneo, con el motivo (para el registro).
     pub failures: Vec<String>,
     /// Lo que tardó el escaneo, y su desglose: recorrer las carpetas y leer etiquetas.
     pub millis: u64,
@@ -226,9 +226,11 @@ impl Library {
                         }
                         Err(e) => {
                             stats.failed += 1;
-                            mark_bad.execute(params![path_s, mtime, e.to_string()])?;
-                            if stats.failures.len() < 10 {
-                                stats.failures.push(format!("{}: {e}", file.display()));
+                            let reason = failure_reason(file, &e.to_string());
+                            mark_bad.execute(params![path_s, mtime, reason])?;
+                            // Se guardan todos (hasta un tope de seguridad) para registrarlos completos.
+                            if stats.failures.len() < 2000 {
+                                stats.failures.push(format!("{}: {reason}", file.display()));
                             }
                         }
                     }
@@ -545,6 +547,94 @@ impl Library {
     }
 }
 
+/// Qué formato parece tener un archivo según sus primeros bytes.
+pub fn sniff_format(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"ID3") {
+        return Some("MP3 (con etiqueta ID3)");
+    }
+    if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        return Some("M4A/MP4");
+    }
+    if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WAVE" {
+        return Some("WAV");
+    }
+    if head.starts_with(b"fLaC") {
+        return Some("FLAC");
+    }
+    if head.starts_with(b"OggS") {
+        return Some("OGG");
+    }
+    if head.len() >= 2 && head[0] == 0xFF && head[1] & 0xF0 == 0xF0 && (head[1] >> 1) & 3 == 0 {
+        return Some("AAC (ADTS)");
+    }
+    if head.len() >= 2 && head[0] == 0xFF && head[1] & 0xE0 == 0xE0 {
+        return Some("MP3");
+    }
+    None
+}
+
+fn read_head(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 16];
+    match fs::File::open(path).and_then(|mut f| f.read(&mut buf)) {
+        Ok(n) => {
+            buf.truncate(n);
+            buf
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Descripción para el registro: extensión, formato aparente y primeros bytes.
+pub fn describe_head(path: &Path) -> String {
+    let head = read_head(path);
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let hex: Vec<String> = head.iter().map(|b| format!("{b:02X}")).collect();
+    format!("extensión .{ext}, parece {}, primeros bytes: {}", sniff_format(&head).unwrap_or("desconocido"), hex.join(" "))
+}
+
+/// Mensaje comprensible cuando no se pueden escribir etiquetas en un archivo.
+pub fn explain_save_error(path: &Path, err: &str) -> String {
+    if !err.contains("No format could be determined") {
+        return format!("No se pudo guardar: {err}");
+    }
+    let head = read_head(path);
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let inside = match sniff_format(&head) {
+        Some(f) => format!("por dentro parece ser {f}"),
+        None if !head.is_empty() && head.iter().all(|b| *b == 0) => "empieza con relleno vacío".to_string(),
+        None => "su contenido no se reconoce".to_string(),
+    };
+    format!(
+        "No se pudieron guardar las etiquetas: el archivo se llama «.{ext}» pero {inside}, o su cabecera está dañada. Se puede reproducir, pero no se pueden escribir etiquetas en él."
+    )
+}
+
+/// Motivo de un fallo de lectura. Si el contenido no corresponde a la extensión (un M4A guardado como
+/// «.mp3», por ejemplo), lo dice: es la causa más frecuente y el mensaje de la biblioteca no la explica.
+pub fn failure_reason(path: &Path, err: &str) -> String {
+    let head = read_head(path);
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let expected = match ext.as_str() {
+        "mp3" => Some("MP3"),
+        "wav" => Some("WAV"),
+        "flac" => Some("FLAC"),
+        "ogg" => Some("OGG"),
+        "m4a" | "mp4" => Some("M4A/MP4"),
+        "aac" => Some("AAC"),
+        _ => None,
+    };
+    match (sniff_format(&head), expected) {
+        (Some(seen), Some(exp)) if !seen.starts_with(exp) => {
+            format!("el contenido parece ser {seen} pero la extensión es .{ext} ({err})")
+        }
+        (None, _) if !head.is_empty() && head.iter().all(|b| *b == 0) => {
+            format!("el archivo empieza con relleno vacío ({err})")
+        }
+        _ => err.to_string(),
+    }
+}
+
 /// Ruta con el separador final (una sola vez).
 fn with_separator(p: &str) -> String {
     format!("{}{}", p.trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR)
@@ -857,6 +947,44 @@ mod tests {
         fs::remove_file(dir.join("otro.wav")).unwrap();
         lib.scan(&dir, |_| {}).unwrap();
         assert_eq!(lib.skipped_files(5).unwrap().0, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explains_format_problems_when_saving() {
+        assert_eq!(sniff_format(b"ID3\x03\x00\x00"), Some("MP3 (con etiqueta ID3)"));
+        assert_eq!(sniff_format(b"\x00\x00\x00\x18ftypM4A "), Some("M4A/MP4"));
+        assert_eq!(sniff_format(&[0xFF, 0xFB, 0x90, 0x00]), Some("MP3"));
+        assert_eq!(sniff_format(&[0xFF, 0xF1, 0x50, 0x80]), Some("AAC (ADTS)"));
+        assert_eq!(sniff_format(b"RIFF\x24\x00\x00\x00WAVEfmt "), Some("WAV"));
+        assert_eq!(sniff_format(b"hola"), None);
+
+        let dir = std::env::temp_dir().join(format!("pulso-sniff-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let falso = dir.join("falso.mp3");
+        fs::write(&falso, b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00").unwrap();
+        let msg = explain_save_error(&falso, "No format could be determined from the provided file");
+        assert!(msg.contains("«.mp3»") && msg.contains("M4A/MP4") && msg.contains("Se puede reproducir"), "{msg}");
+        let ceros = dir.join("ceros.mp3");
+        fs::write(&ceros, vec![0u8; 64]).unwrap();
+        assert!(explain_save_error(&ceros, "No format could be determined from the provided file").contains("relleno vacío"));
+        // Cualquier otro error pasa tal cual.
+        assert_eq!(explain_save_error(&falso, "disco lleno"), "No se pudo guardar: disco lleno");
+        assert!(describe_head(&falso).contains("66 74 79 70"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn reasons_mention_mismatched_containers() {
+        let dir = std::env::temp_dir().join(format!("pulso-reason-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let m4a_as_mp3 = dir.join("a.mp3");
+        fs::write(&m4a_as_mp3, b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00").unwrap();
+        let r = failure_reason(&m4a_as_mp3, "Mpeg: File contains an invalid frame");
+        assert!(r.contains("parece ser M4A/MP4") && r.contains(".mp3") && r.contains("Mpeg:"), "{r}");
+        // Si el contenido coincide con la extensión, se deja el mensaje original.
+        let real = dir.join("b.wav");
+        fs::write(&real, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        assert_eq!(failure_reason(&real, "dañado"), "dañado");
         let _ = fs::remove_dir_all(&dir);
     }
 }

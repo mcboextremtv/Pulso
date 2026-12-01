@@ -9,11 +9,11 @@ MP3, FLAC, OGG (Vorbis), AAC y M4A, ALAC (M4A sin pérdida) y WAV. Pulso incluye
 - Al abrir Pulso, y mientras lo usas, busca cambios en segundo plano con prioridad baja para no interferir con la música. Solo vuelve a leer lo que cambió, por eso es rápido.
 - **Ajustes → Biblioteca → Actualizar ahora** lo hace al momento. El interruptor **Buscar cambios al abrir** lo activa o desactiva.
 - Si una carpeta no está disponible (por ejemplo, un disco externo desconectado), Pulso la salta y **no borra nada**: cuando vuelva, todo seguirá en su sitio.
-- Si algún archivo no se puede leer, se anota en el registro (ver *Solución de problemas*) y el mensaje de estado lo avisa.
+- Si algún archivo no se puede leer, el mensaje de estado lo avisa y queda anotado con su ruta y el motivo (ver *Archivos que no se pueden leer*, más abajo).
 
 ## Archivos que no se pueden leer
 
-Si un archivo no se puede leer (está dañado, está incompleto o en realidad no es audio), Pulso lo anota y **no lo vuelve a intentar mientras no cambie**, para no perder tiempo en cada actualización. Los primeros aparecen, con el motivo, en **Ayuda → Acerca de y diagnóstico**, y la lista completa en el registro. Si lo reemplazas o lo arreglas, Pulso lo detecta solo.
+Si un archivo no se puede leer (está dañado, está incompleto o en realidad no es audio), Pulso lo anota y **no lo vuelve a intentar mientras no cambie**, para no perder tiempo en cada actualización. Los primeros aparecen, con el motivo, en **Ayuda → Acerca de y diagnóstico**, y la lista completa, con la ruta de cada archivo, en el archivo **archivos-con-problemas.txt** de la carpeta de datos (el botón *Abrir carpeta de datos* la abre). Ese archivo se rehace en cada revisión, así que siempre está al día. Si lo reemplazas o lo arreglas, Pulso lo detecta solo.
 
 ## Quitar una carpeta
 
