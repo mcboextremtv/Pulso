@@ -59,6 +59,8 @@ struct State {
     last_scan_detail: String,
     /// Hay una revisión de la biblioteca en marcha
     scanning: bool,
+    /// Canción que hay que volver a mostrar a la vista tras recargar la lista (p. ej. al reordenarse)
+    focus_track: Option<i64>,
     renderer: String,
     phase_new_ms: u128,
     phase_show_ms: u128,
@@ -110,6 +112,7 @@ enum ConfirmKind {
     DeleteList,
     RemoveRoot(String),
     ResetSettings,
+    ReplaceLyrics,
 }
 
 fn cur_id(g: &State) -> Option<i64> {
@@ -160,6 +163,7 @@ fn save_settings(ui: &MainWindow) {
     s.acoustid_key = ui.get_acoustid_key().to_string();
     s.auto_scan = ui.get_auto_scan();
     s.shuffle = ui.get_shuffle();
+    s.compact_view = ui.get_compact();
     s.repeat = ui.get_repeat().clamp(0, 2) as u8;
     if let Some(r) = current_window_rect(ui) {
         (s.win_x, s.win_y, s.win_w, s.win_h) = (r.x, r.y, r.w, r.h);
@@ -188,7 +192,20 @@ fn apply_window_geometry(ui: &MainWindow, cfg: &Settings) {
 // Lista de canciones
 // ---------------------------------------------------------------------------
 
-fn track_item(t: &Track, index: usize) -> TrackItem {
+/// Segunda línea de la vista compacta: artista (si no es redundante), álbum y duración.
+fn detail_for(t: &Track, omit_artist: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !omit_artist && !t.artist.trim().is_empty() {
+        parts.push(t.artist.trim().to_string());
+    }
+    if !t.album.trim().is_empty() {
+        parts.push(t.album.trim().to_string());
+    }
+    parts.push(fmt_time(Duration::from_millis(t.duration_ms)));
+    parts.join("  ·  ")
+}
+
+fn track_item(t: &Track, index: usize, omit_artist: bool) -> TrackItem {
     TrackItem {
         id: t.id as i32,
         index: index as i32,
@@ -197,6 +214,7 @@ fn track_item(t: &Track, index: usize) -> TrackItem {
         artist: t.artist.clone().into(),
         album: t.album.clone().into(),
         duration: fmt_time(Duration::from_millis(t.duration_ms)).into(),
+        detail: detail_for(t, omit_artist).into(),
     }
 }
 
@@ -205,6 +223,10 @@ fn track_item(t: &Track, index: usize) -> TrackItem {
 fn build_rows(view: &[Track], group: bool) -> (Vec<TrackItem>, Vec<usize>) {
     let mut items = Vec::with_capacity(view.len() + 16);
     let mut rows = Vec::with_capacity(view.len());
+    // Si todas las canciones son del mismo artista (o están agrupadas por artista), no se repite.
+    let artists: std::collections::HashSet<String> =
+        view.iter().filter(|t| !t.artist.trim().is_empty()).map(|t| t.artist.to_lowercase()).collect();
+    let omit_artist = group || artists.len() <= 1;
     let mut i = 0;
     while i < view.len() {
         if group {
@@ -222,15 +244,16 @@ fn build_rows(view: &[Track], group: bool) -> (Vec<TrackItem>, Vec<usize>) {
                 artist: format!("{} canciones", j - i).into(),
                 album: "".into(),
                 duration: "".into(),
+                detail: "".into(),
             });
             for k in i..j {
                 rows.push(items.len());
-                items.push(track_item(&view[k], k));
+                items.push(track_item(&view[k], k, omit_artist));
             }
             i = j;
         } else {
             rows.push(items.len());
-            items.push(track_item(&view[i], i));
+            items.push(track_item(&view[i], i, omit_artist));
             i += 1;
         }
     }
@@ -290,6 +313,23 @@ fn refresh_view(ui: Weak<MainWindow>, st: Shared) {
                 g.view_gen += 1;
             }
             ui.set_tracks(model(items));
+            // Si una canción cambió de lugar (p. ej. se editó su título con la lista ordenada),
+            // se lleva a la vista en lugar de dejarla perdida fuera de la pantalla.
+            let focus = st2.lock_safe().focus_track.take();
+            if let Some(id) = focus {
+                let row = {
+                    let g = st2.lock_safe();
+                    g.view.iter().position(|t| t.id == id).and_then(|i| g.ui_rows.get(i).copied())
+                };
+                if let Some(row) = row {
+                    let weak = ui.as_weak();
+                    slint::Timer::single_shot(Duration::from_millis(80), move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_center_row(row as i32);
+                        }
+                    });
+                }
+            }
             if n == 0 && (playlist.is_some() || ui.get_status_text().is_empty()) {
                 let msg = if playlist.is_some() {
                     "Esta lista está vacía: añade canciones con el botón + de cada fila."
@@ -316,6 +356,15 @@ fn refresh_playlists(ui: Weak<MainWindow>) {
             let mut all = vec![PlaylistItem { id: -1, name: "Todas las canciones".into(), count: total as i32 }];
             all.extend(real.iter().cloned());
             ui.set_playlists(model(all));
+            let sel = ui.get_selected_playlist();
+            if let Some(i) = ui.get_playlists().iter().position(|p| p.id == sel) {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(80), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_ensure_playlist_visible(i as i32);
+                    }
+                });
+            }
             ui.set_pick_lists(model(real));
         });
     });
@@ -346,6 +395,15 @@ fn refresh_folders(ui: Weak<MainWindow>) {
                 count: n.count as i32,
             }));
             ui.set_folders(model(items));
+            let sel = ui.get_selected_folder().to_string();
+            if let Some(i) = ui.get_folders().iter().position(|f| f.path.as_str() == sel) {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(80), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_ensure_folder_visible(i as i32);
+                    }
+                });
+            }
         });
     });
 }
@@ -588,10 +646,15 @@ fn apply_lyrics_text(ui: &MainWindow, st: &Shared, text: &str) {
 
 /// Letra local (editable por el usuario) o, si no hay, intento automático con LRCLIB.
 fn load_lyrics(t: &Track) -> Result<String, String> {
-    let path = PathBuf::from(&t.path);
-    if let Some(text) = lyrics::load_local(&path) {
+    if let Some(text) = lyrics::load_local(Path::new(&t.path)) {
         return Ok(text);
     }
+    fetch_online(t)
+}
+
+/// Busca la letra en LRCLIB con el artista y el título de la canción y la guarda junto al archivo.
+fn fetch_online(t: &Track) -> Result<String, String> {
+    let path = PathBuf::from(&t.path);
     let (artist, title) = names_for(t, false); // la búsqueda automática nunca usa suposiciones por carpeta
     if artist.is_empty() {
         return Err("Sin letra. Pulsa «Editar» para buscarla o pegarla.".into());
@@ -608,6 +671,25 @@ fn load_lyrics(t: &Track) -> Result<String, String> {
         Ok(None) => Err("No se encontró la letra. Pulsa «Editar» para buscarla o pegarla.".into()),
         Err(e) => Err(format!("No se pudo buscar la letra: {e}")),
     }
+}
+
+/// Botón «buscar la letra de nuevo»: misma búsqueda que al reproducir, sin pasar por el editor.
+fn search_lyrics_again(weak: Weak<MainWindow>, st: Shared, tr: Track) {
+    if let Some(ui) = weak.upgrade() {
+        ui.set_lyrics_status("Buscando letra…".into());
+    }
+    thread::spawn(move || {
+        let res = fetch_online(&tr);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if cur_id(&st.lock_safe()) != Some(tr.id) {
+                return; // ya cambió de canción
+            }
+            match res {
+                Ok(text) => apply_lyrics_text(&ui, &st, &text),
+                Err(msg) => ui.set_lyrics_status(msg.into()), // la letra que había se conserva
+            }
+        });
+    });
 }
 
 fn open_url(url: &str) {
@@ -952,6 +1034,7 @@ fn main() {
     ui.set_auto_scan(cfg.auto_scan);
     ui.set_shuffle(cfg.shuffle);
     ui.set_repeat(cfg.repeat as i32);
+    ui.set_compact(cfg.compact_view);
     let st: Shared = Arc::new(Mutex::new(State {
         shuffle: cfg.shuffle,
         repeat: cfg.repeat,
@@ -1204,6 +1287,12 @@ fn main() {
             let (weak, st) = (w.clone(), st.clone());
             match kind {
                 ConfirmKind::None => {}
+                ConfirmKind::ReplaceLyrics => {
+                    let tr = st.lock_safe().current.clone();
+                    if let Some(tr) = tr {
+                        search_lyrics_again(weak, st, tr);
+                    }
+                }
                 ConfirmKind::ResetSettings => {
                     // Se conserva la clave de AcoustID, que el usuario pegó a mano.
                     let cfg = Settings { acoustid_key: ui.get_acoustid_key().to_string(), ..Settings::default() };
@@ -1223,6 +1312,7 @@ fn main() {
                     ui.set_auto_scan(cfg.auto_scan);
                     ui.set_shuffle(cfg.shuffle);
                     ui.set_repeat(cfg.repeat as i32);
+                    ui.set_compact(cfg.compact_view);
                     p.set_buffer(cfg.audio_buffer);
                     {
                         let mut g = st.lock_safe();
@@ -1274,11 +1364,35 @@ fn main() {
             let Some(ui) = w.upgrade() else { return };
             st.lock_safe().confirm = ConfirmKind::ResetSettings;
             ui.set_confirm_text(
-                "¿Restablecer los ajustes? Los tamaños de paneles y columnas, el orden, el búfer de audio, aleatorio y repetir, y la posición de la ventana vuelven a sus valores iniciales. Tu biblioteca, tus listas, tus letras y tu clave de AcoustID no se tocan."
+                "¿Restablecer los ajustes? Los tamaños de paneles y columnas, el orden, la vista compacta, el búfer de audio, aleatorio y repetir, y la posición de la ventana vuelven a sus valores iniciales. Tu biblioteca, tus listas, tus letras y tu clave de AcoustID no se tocan."
                     .into(),
             );
             ui.set_confirm_button("Restablecer".into());
             ui.set_confirm_open(true);
+        }
+    });
+    ui.on_refresh_lyrics({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(tr) = st.lock_safe().current.clone() else { return };
+            if lyrics::load_local(Path::new(&tr.path)).is_some() {
+                // Ya hay una letra guardada (quizá corregida a mano): se pide confirmación antes de reemplazarla.
+                st.lock_safe().confirm = ConfirmKind::ReplaceLyrics;
+                ui.set_confirm_text("Ya hay una letra guardada para esta canción. ¿Buscarla de nuevo y reemplazarla? Si la corregiste a mano, se perderá.".into());
+                ui.set_confirm_button("Buscar y reemplazar".into());
+                ui.set_confirm_open(true);
+            } else {
+                search_lyrics_again(w.clone(), st.clone(), tr);
+            }
+        }
+    });
+    ui.on_toggle_compact({
+        let w = ui.as_weak();
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            ui.set_compact(!ui.get_compact());
+            save_settings(&ui);
         }
     });
     ui.on_add_row({
@@ -1692,9 +1806,11 @@ fn main() {
                     }
                     Ok(()) => String::new(),
                 };
+                let tr_id = tr.id;
                 let _ = weak.upgrade_in_event_loop(move |ui| match result {
                     Ok(()) => {
                         ui.set_tags_open(false);
+                        st.lock_safe().focus_track = Some(tr_id);
                         if is_current {
                             let mut g = st.lock_safe();
                             if let Some(c) = g.current.as_mut() {
@@ -1900,5 +2016,29 @@ mod tests {
         // Un salto manual a otra pista también reorganiza sin repetir la que acaba de sonar.
         g.current = Some(g.view[0].clone());
         assert_ne!(go(&mut g, 1, false), Some(0));
+    }
+
+    #[test]
+    fn compact_detail_omits_the_artist_when_it_is_redundant() {
+        let t = |id: i64, artist: &str, album: &str, ms: u64| Track {
+            id,
+            path: format!("/{id}"),
+            title: format!("t{id}"),
+            artist: artist.into(),
+            album: album.into(),
+            duration_ms: ms,
+        };
+        // Un solo artista: se omite en cada fila.
+        let one = vec![t(1, "Adele", "21", 229_000), t(2, "Adele", "21", 243_000)];
+        let (items, _) = build_rows(&one, false);
+        assert_eq!(items[0].detail.as_str(), "21  ·  3:49");
+        // Varios artistas: se muestra.
+        let many = vec![t(1, "Adele", "21", 229_000), t(2, "Queen", "", 300_000)];
+        let (items, _) = build_rows(&many, false);
+        assert_eq!(items[0].detail.as_str(), "Adele  ·  21  ·  3:49");
+        assert_eq!(items[1].detail.as_str(), "Queen  ·  5:00");
+        // Agrupado por artista: el artista ya está en el encabezado del grupo.
+        let (items, _) = build_rows(&many, true);
+        assert_eq!(items[1].detail.as_str(), "21  ·  3:49");
     }
 }

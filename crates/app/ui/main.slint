@@ -1,6 +1,6 @@
 import { ListView, ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
 
-export struct TrackItem { id: int, index: int, header: bool, title: string, artist: string, album: string, duration: string }
+export struct TrackItem { id: int, index: int, header: bool, title: string, artist: string, album: string, duration: string, detail: string }
 export struct LyricLine { text: string, current: bool }
 export struct FolderItem { path: string, name: string, depth: int, count: int }
 export struct PlaylistItem { id: int, name: string, count: int }
@@ -42,6 +42,44 @@ component TextButton inherits Rectangle {
     background: root.primary ? (ta.has-hover ? #3b82f6 : #2f6fe0) : (ta.has-hover ? #ffffff2e : #ffffff14);
     Text { text: root.label; color: #ffffff; font-size: 12px; overflow: elide; }
     ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Botón cuadrado de esquinas redondeadas: el mismo tamaño y diseño en toda la aplicación.
+component SquareButton inherits Rectangle {
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    callback hover(bool);
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    opacity: root.enabled ? 1.0 : 0.35;
+    background: root.active ? (ta.has-hover ? #3b82f6 : #2f6fe0) : ((ta.has-hover && root.enabled) ? #ffffff2e : #ffffff14);
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        changed has-hover => { root.hover(self.has-hover); }
+    }
+}
+
+// Icono de líneas, centrado en su botón (dibujado en una cuadrícula de 16 × 16).
+component Glyph inherits Path {
+    in property <color> tint: #c4c7cc;
+    width: 18px;
+    height: 18px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: root.tint;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
 }
 
 component Bar inherits Rectangle {
@@ -205,6 +243,9 @@ export component MainWindow inherits Window {
     in-out property <string> sort-col: "";
     in-out property <bool> sort-desc: false;
     in-out property <bool> group-artist: false;
+    in-out property <bool> compact: false;          // vista compacta: título y, debajo, los demás datos
+    in-out property <string> hint: "";               // nombre del botón sobre el que está el ratón
+    property <length> row-h: root.compact ? 56px : 40px;
     in-out property <int> audio-buffer: 8192;
 
     // Editor de letra
@@ -258,6 +299,8 @@ export component MainWindow inherits Window {
     callback folder-selected(string);
     callback header-clicked(string);
     callback toggle-group();
+    callback toggle-compact();
+    callback refresh-lyrics();
     callback layout-changed();
     callback edit-lyrics();
     callback cancel-edit();
@@ -294,16 +337,36 @@ export component MainWindow inherits Window {
     callback open-data-folder();
     callback reset-settings();
 
-    // Desplaza la lista lo mínimo para que se vea la fila (mide 40 px); si ya se ve, no mueve nada.
+    // Desplaza la lista lo mínimo para que se vea la fila; si ya se ve, no mueve nada.
     public function ensure-visible(row: int) {
         if (row >= 0) {
-            if (row * 40px < -track-list.content-y) {
-                track-list.content-y = -(row * 40px);
-            } else if ((row + 1) * 40px > -track-list.content-y + track-list.visible-height) {
-                track-list.content-y = -((row + 1) * 40px - track-list.visible-height);
+            if (row * root.row-h < -track-list.content-y) {
+                track-list.content-y = -(row * root.row-h);
+            } else if ((row + 1) * root.row-h > -track-list.content-y + track-list.visible-height) {
+                track-list.content-y = -((row + 1) * root.row-h - track-list.visible-height);
             }
         }
     }
+
+    // Deja la fila en el centro de la lista (para encontrarla tras reordenarse).
+    public function center-row(row: int) {
+        if (row >= 0) {
+            track-list.content-y = clamp(-(row * root.row-h - track-list.visible-height / 2 + root.row-h / 2), min(0px, track-list.visible-height - track-list.content-height), 0px);
+        }
+    }
+
+    // Las listas laterales (32 px por fila) conservan su posición; esto las lleva a lo seleccionado.
+    public function ensure-folder-visible(row: int) {
+        if (row >= 0) {
+            folder-list.content-y = clamp(-(row * 32px - folder-list.visible-height / 2 + 16px), min(0px, folder-list.visible-height - folder-list.content-height), 0px);
+        }
+    }
+    public function ensure-playlist-visible(row: int) {
+        if (row >= 0) {
+            playlist-list.content-y = clamp(-(row * 32px - playlist-list.visible-height / 2 + 16px), min(0px, playlist-list.visible-height - playlist-list.content-height), 0px);
+        }
+    }
+
 
     VerticalLayout {
         HorizontalLayout {
@@ -317,12 +380,33 @@ export component MainWindow inherits Window {
                     padding: 12px;
                     spacing: 8px;
                     HorizontalLayout {
-                        spacing: 6px;
-                        TextButton { label: "Carpetas"; primary: root.sidebar-mode == "folders"; clicked => { root.mode-changed("folders"); } }
-                        TextButton { label: "Listas"; primary: root.sidebar-mode == "lists"; clicked => { root.mode-changed("lists"); } }
+                        spacing: 8px;
+                        SquareButton {
+                            active: root.sidebar-mode == "folders";
+                            clicked => { root.mode-changed("folders"); }
+                            hover(h) => { root.hint = h ? "Carpetas" : ""; }
+                            Glyph { commands: "M 1.5 4 L 6 4 L 7.5 5.5 L 14.5 5.5 L 14.5 12.5 L 1.5 12.5 Z"; tint: root.sidebar-mode == "folders" ? #ffffff : #c4c7cc; }
+                        }
+                        SquareButton {
+                            active: root.sidebar-mode == "lists";
+                            clicked => { root.mode-changed("lists"); }
+                            hover(h) => { root.hint = h ? "Listas de reproducción" : ""; }
+                            Glyph { commands: "M 5.5 4 L 14 4 M 5.5 8 L 14 8 M 5.5 12 L 14 12 M 2 4 L 2.2 4 M 2 8 L 2.2 8 M 2 12 L 2.2 12"; tint: root.sidebar-mode == "lists" ? #ffffff : #c4c7cc; }
+                        }
+                        if root.sidebar-w >= 200px: HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            padding-left: 4px;
+                            Rectangle { width: 28px; Image { source: @image-url("../assets/icon.png"); width: 28px; height: 28px; y: (parent.height - self.height) / 2; } }
+                            Text { text: "Pulso"; color: #ffffff; font-size: 16px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                        }
+                        if root.sidebar-w < 200px: Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.sidebar-mode == "folders": ListView {
-                        vertical-stretch: 1;
+
+                    Rectangle {
+                    vertical-stretch: 1;
+                    folder-list := ListView {
+                        visible: root.sidebar-mode == "folders";
                         for f[i] in root.folders: Rectangle {
                             height: 32px;
                             border-radius: 6px;
@@ -337,8 +421,8 @@ export component MainWindow inherits Window {
                             fta := TouchArea { clicked => { root.folder-selected(f.path); } }
                         }
                     }
-                    if root.sidebar-mode == "lists": ListView {
-                        vertical-stretch: 1;
+                    playlist-list := ListView {
+                        visible: root.sidebar-mode == "lists";
                         for pl in root.playlists: Rectangle {
                             height: 32px;
                             border-radius: 6px;
@@ -353,12 +437,29 @@ export component MainWindow inherits Window {
                             pta := TouchArea { clicked => { root.playlist-selected(pl.id); } }
                         }
                     }
-                    if root.sidebar-mode == "lists": TextButton { label: "Nueva lista"; primary: true; clicked => { root.new-playlist(); } }
-                    if root.sidebar-mode == "lists" && root.selected-playlist >= 0: HorizontalLayout {
-                        spacing: 6px;
-                        TextButton { label: "Renombrar"; clicked => { root.rename-playlist(); } }
-                        TextButton { label: "Eliminar"; clicked => { root.delete-playlist(); } }
                     }
+
+                    if root.sidebar-mode == "lists": HorizontalLayout {
+                        spacing: 8px;
+                        SquareButton {
+                            clicked => { root.new-playlist(); }
+                            hover(h) => { root.hint = h ? "Nueva lista" : ""; }
+                            Glyph { commands: "M 8 3 L 8 13 M 3 8 L 13 8"; }
+                        }
+                        SquareButton {
+                            enabled: root.selected-playlist >= 0;
+                            clicked => { root.rename-playlist(); }
+                            hover(h) => { root.hint = h ? "Renombrar la lista" : ""; }
+                            Glyph { commands: "M 2 14 L 2.6 10.6 L 11 2.2 L 13.8 5 L 5.4 13.4 Z M 9.4 3.8 L 12.2 6.6"; }
+                        }
+                        SquareButton {
+                            enabled: root.selected-playlist >= 0;
+                            clicked => { root.delete-playlist(); }
+                            hover(h) => { root.hint = h ? "Eliminar la lista" : ""; }
+                            Glyph { commands: "M 2.5 4.2 L 13.5 4.2 M 6 4.2 L 6 2.6 L 10 2.6 L 10 4.2 M 4 4.2 L 4.8 13.6 L 11.2 13.6 L 12 4.2 M 6.8 6.8 L 6.8 11 M 9.2 6.8 L 9.2 11"; }
+                        }
+                    }
+
                 }
             }
             Splitter { value <=> root.sidebar-w; min-value: 140px; max-value: 480px; released => { root.layout-changed(); } }
@@ -395,14 +496,19 @@ export component MainWindow inherits Window {
                             visible: search-input.text == "";
                         }
                     }
-                    Rectangle {
-                        width: 150px;
-                        height: 36px;
-                        border-radius: 8px;
-                        background: root.group-artist ? (grp-ta.has-hover ? #3b82f6 : #2f6fe0) : (grp-ta.has-hover ? #ffffff2e : #ffffff14);
-                        Text { text: "Agrupar por artista"; color: #ffffff; font-size: 12px; }
-                        grp-ta := TouchArea { clicked => { root.toggle-group(); } }
+                    SquareButton {
+                        active: root.group-artist;
+                        clicked => { root.toggle-group(); }
+                        hover(h) => { root.hint = h ? "Agrupar por artista" : ""; }
+                        Glyph { commands: "M 6.5 4.8 A 2.3 2.3 0 1 1 1.9 4.8 A 2.3 2.3 0 1 1 6.5 4.8 Z M 0.8 12 C 0.8 8.6 7.6 8.6 7.6 12 M 10 4 L 15 4 M 10 8 L 15 8 M 10 12 L 15 12"; tint: root.group-artist ? #ffffff : #c4c7cc; }
                     }
+                    SquareButton {
+                        active: root.compact;
+                        clicked => { root.toggle-compact(); }
+                        hover(h) => { root.hint = h ? "Vista compacta" : ""; }
+                        Glyph { commands: "M 2 3 L 14 3 M 2 5.8 L 8 5.8 M 2 10.2 L 14 10.2 M 2 13 L 8 13"; tint: root.compact ? #ffffff : #c4c7cc; }
+                    }
+
                 }
 
                 // Cabecera de columnas: clic = ordenar; arrastrar el borde = ancho.
@@ -410,7 +516,17 @@ export component MainWindow inherits Window {
                     height: 28px;
                     background: #12151b;
                     border-radius: 6px;
-                    HorizontalLayout {
+                    if root.compact: HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 14px;
+                        HeaderCell { horizontal-stretch: 2; label: "Título"; active: root.sort-col == "title"; desc: root.sort-desc; clicked => { root.header-clicked("title"); } }
+                        HeaderCell { horizontal-stretch: 1; label: "Artista"; active: root.sort-col == "artist"; desc: root.sort-desc; clicked => { root.header-clicked("artist"); } }
+                        HeaderCell { horizontal-stretch: 1; label: "Álbum"; active: root.sort-col == "album"; desc: root.sort-desc; clicked => { root.header-clicked("album"); } }
+                        HeaderCell { width: 56px; label: "Dur."; active: root.sort-col == "duration"; desc: root.sort-desc; clicked => { root.header-clicked("duration"); } }
+                        Rectangle { width: 66px; }
+                    }
+                    if !root.compact: HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
                         spacing: 10px;
@@ -421,8 +537,8 @@ export component MainWindow inherits Window {
                         Rectangle { width: 28px; }
                         Rectangle { width: 28px; }
                     }
-                    Splitter { x: 12px + root.eff-title + 2px; height: parent.height; value <=> root.title-w; min-value: 100px; max-value: max(100px, root.avail - root.eff-artist - 60px); released => { root.layout-changed(); } }
-                    Splitter { x: 12px + root.eff-title + 10px + root.eff-artist + 2px; height: parent.height; value <=> root.artist-w; min-value: 60px; max-value: max(60px, root.avail - root.eff-title - 60px); released => { root.layout-changed(); } }
+                    if !root.compact: Splitter { x: 12px + root.eff-title + 2px; height: parent.height; value <=> root.title-w; min-value: 100px; max-value: max(100px, root.avail - root.eff-artist - 60px); released => { root.layout-changed(); } }
+                    if !root.compact: Splitter { x: 12px + root.eff-title + 10px + root.eff-artist + 2px; height: parent.height; value <=> root.artist-w; min-value: 60px; max-value: max(60px, root.avail - root.eff-title - 60px); released => { root.layout-changed(); } }
                 }
 
                 Rectangle {
@@ -430,7 +546,7 @@ export component MainWindow inherits Window {
                     track-list := ListView {
                     vertical-stretch: 1;
                     for t[i] in root.tracks: Rectangle {
-                        height: 40px;
+                        height: root.row-h;
                         if t.header: Rectangle {
                             background: #151922;
                             border-radius: 6px;
@@ -450,10 +566,17 @@ export component MainWindow inherits Window {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 spacing: 10px;
-                                Text { width: root.eff-title; text: t.title; color: #ffffff; font-size: 14px; overflow: elide; vertical-alignment: center; }
-                                Text { width: root.eff-artist; text: t.artist; color: #9aa0a6; font-size: 13px; overflow: elide; vertical-alignment: center; }
-                                Text { horizontal-stretch: 1; text: t.album; color: #9aa0a6; font-size: 13px; overflow: elide; vertical-alignment: center; }
-                                Text { width: 56px; text: t.duration; color: #9aa0a6; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; }
+                                if !root.compact: Text { width: root.eff-title; text: t.title; color: #ffffff; font-size: 14px; overflow: elide; vertical-alignment: center; }
+                                if !root.compact: Text { width: root.eff-artist; text: t.artist; color: #9aa0a6; font-size: 13px; overflow: elide; vertical-alignment: center; }
+                                if !root.compact: Text { horizontal-stretch: 1; text: t.album; color: #9aa0a6; font-size: 13px; overflow: elide; vertical-alignment: center; }
+                                if !root.compact: Text { width: 56px; text: t.duration; color: #9aa0a6; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; }
+                                if root.compact: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: t.title; color: #ffffff; font-size: 14px; overflow: elide; }
+                                    Text { text: t.detail; color: #9aa0a6; font-size: 12px; overflow: elide; }
+                                }
                                 Rectangle {
                                     width: 28px;
                                     edit-ta := TouchArea { clicked => { root.edit-tags(t.index); } }
@@ -505,9 +628,15 @@ export component MainWindow inherits Window {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { text: root.status-text; color: #6b7280; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                    if root.tracks.length > 0 && !root.in-playlist: TextButton { label: "Añadir todas a una lista"; width: 180px; height: 26px; clicked => { root.add-all(); } }
+                    Text { text: root.hint != "" ? root.hint : root.status-text; color: root.hint != "" ? #8ab4ff : #6b7280; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    SquareButton {
+                        enabled: root.tracks.length > 0 && !root.in-playlist;
+                        clicked => { root.add-all(); }
+                        hover(h) => { root.hint = h ? "Añadir todas a una lista" : ""; }
+                        Glyph { commands: "M 2 4 L 10 4 M 2 8 L 10 8 M 2 12 L 7 12 M 12 9.5 L 12 14.5 M 9.5 12 L 14.5 12"; }
+                    }
                 }
+
             }
             Splitter { value <=> root.lyrics-w; sign: -1; min-value: 220px; max-value: 640px; released => { root.layout-changed(); } }
 
@@ -530,8 +659,21 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
                         Text { text: root.editing ? "Editar letra" : "Letra"; color: #9aa0a6; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
-                        if !root.editing && root.current-id >= 0: TextButton { label: "Editar"; width: 64px; clicked => { root.edit-lyrics(); } }
-                        if !root.editing && root.current-id >= 0: TextButton { label: "Eliminar"; width: 72px; clicked => { root.delete-lyrics(); } }
+                        if !root.editing && root.current-id >= 0: SquareButton {
+                            clicked => { root.refresh-lyrics(); }
+                            hover(h) => { root.hint = h ? "Buscar la letra de nuevo" : ""; }
+                            Glyph { commands: "M 13.2 8 A 5.2 5.2 0 1 1 11.6 4.3 M 11.6 4.3 L 14.1 3.6 M 11.6 4.3 L 11.9 1.7"; }
+                        }
+                        if !root.editing && root.current-id >= 0: SquareButton {
+                            clicked => { root.edit-lyrics(); }
+                            hover(h) => { root.hint = h ? "Editar la letra" : ""; }
+                            Glyph { commands: "M 2 14 L 2.6 10.6 L 11 2.2 L 13.8 5 L 5.4 13.4 Z M 9.4 3.8 L 12.2 6.6"; }
+                        }
+                        if !root.editing && root.current-id >= 0: SquareButton {
+                            clicked => { root.delete-lyrics(); }
+                            hover(h) => { root.hint = h ? "Eliminar la letra" : ""; }
+                            Glyph { commands: "M 2.5 4.2 L 13.5 4.2 M 6 4.2 L 6 2.6 L 10 2.6 L 10 4.2 M 4 4.2 L 4.8 13.6 L 11.2 13.6 L 12 4.2 M 6.8 6.8 L 6.8 11 M 9.2 6.8 L 9.2 11"; }
+                        }
                     }
                     if !root.editing: Text { text: root.lyrics-status; color: #6b7280; font-size: 12px; wrap: word-wrap; visible: root.lyrics-status != ""; }
                     if !root.editing: lyr-scroll := ScrollView {
@@ -664,8 +806,20 @@ export component MainWindow inherits Window {
                     Rectangle {
                         height: 44px;
                         Text { x: 0px; y: (parent.height - self.height) / 2; text: root.underruns > 0 ? "cortes: \{root.underruns}" : ""; color: #f59e0b; font-size: 11px; }
-                        TextButton { x: parent.width - self.width; y: (parent.height - self.height) / 2; label: "Ayuda"; width: 66px; height: 28px; clicked => { root.help-open = true; root.help-select(0); } }
-                        TextButton { x: parent.width - self.width - 74px; y: (parent.height - self.height) / 2; label: "Ajustes"; width: 74px; height: 28px; clicked => { root.settings-open = true; } }
+                        SquareButton {
+                            x: parent.width - self.width;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.help-open = true; root.help-select(0); }
+                            hover(h) => { root.hint = h ? "Ayuda" : ""; }
+                            Text { text: "?"; color: #c4c7cc; font-size: 17px; font-weight: 700; }
+                        }
+                        SquareButton {
+                            x: parent.width - self.width * 2 - 8px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.settings-open = true; }
+                            hover(h) => { root.hint = h ? "Ajustes" : ""; }
+                            Glyph { commands: "M 11.2 8 A 3.2 3.2 0 1 1 4.8 8 A 3.2 3.2 0 1 1 11.2 8 Z M 8 1.4 L 8 3.4 M 8 12.6 L 8 14.6 M 1.4 8 L 3.4 8 M 12.6 8 L 14.6 8 M 3.3 3.3 L 4.7 4.7 M 11.3 11.3 L 12.7 12.7 M 12.7 3.3 L 11.3 4.7 M 4.7 11.3 L 3.3 12.7"; }
+                        }
                     }
                     HorizontalLayout {
                         height: 16px;

@@ -4,13 +4,13 @@ Las listas reúnen canciones de cualquier carpeta. Una canción puede estar en v
 
 ## Crear y administrar
 
-- Pestaña **Listas → Nueva lista**: escribe el nombre y pulsa Enter.
-- **Renombrar** y **Eliminar** aparecen al elegir una lista. Eliminar una lista **no borra canciones** y pide confirmación.
+- Con el botón de listas activado, el botón **+** (nueva lista) pide el nombre; pulsa Enter para crearla.
+- Los botones de **lápiz** (renombrar) y **papelera** (eliminar), junto al +, se activan al elegir una lista. Eliminar una lista **no borra canciones** y pide confirmación.
 
 ## Añadir canciones
 
 - El botón **+** de cada fila abre «Añadir a…»: elige una lista o crea una nueva con esa canción.
-- **Añadir todas a una lista** (abajo a la derecha de la tabla) añade de una vez lo que estás viendo: una carpeta entera, o los resultados de una búsqueda. No aparece cuando estás dentro de una lista.
+- **Añadir todas a una lista** (el botón de lista con un +, abajo a la derecha de la tabla; se atenúa cuando no se puede usar) añade de una vez lo que estás viendo: una carpeta entera, o los resultados de una búsqueda. No aparece cuando estás dentro de una lista.
 - Una lista no admite la misma canción dos veces; si ya estaba, Pulso lo avisa.
 
 ## Quitar canciones

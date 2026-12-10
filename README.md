@@ -6,6 +6,13 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.9.0
+- **Interfaz con botones cuadrados de esquinas redondeadas, del mismo tamaño y diseño en todas partes:** carpetas, listas, agrupar por artista, vista compacta, añadir todas, nueva lista/renombrar/eliminar, letra (buscar de nuevo, editar, eliminar), ajustes (engranaje) y ayuda («?»). Al pasar el ratón, su nombre aparece en la línea de estado. Logo y nombre junto a las pestañas.
+- **Vista compacta** (manual, se recuerda): título y, debajo, artista, álbum y duración; el artista se omite si es el mismo en toda la lista o si está agrupado.
+- **Buscar la letra de nuevo** sin pasar por el editor (pide confirmación si va a reemplazar una letra guardada).
+- **Posición conservada:** las listas laterales (carpetas y listas) no pierden su sitio al alternar; la canción cuyo título se edita vuelve a la vista tras reordenarse.
+- **Registro acotado durante toda la sesión:** 256 KB por archivo, dos como máximo (≈512 KB).
+
 ## Entrega 1.8.0 (nueva numeración X.C.D, ver `docs/versiones.md`)
 - **Lista completa de archivos con problemas:** `archivos-con-problemas.txt` en la carpeta de datos, con la ruta de cada archivo y el motivo; se rehace en cada revisión. Antes solo se anotaban los 10 primeros de cada revisión en el registro, pese a que la ayuda decía lo contrario. Ahora el registro anota todos.
 - **Motivos más precisos:** si el contenido no corresponde a la extensión (p. ej. un M4A guardado como `.mp3`), lo dice.

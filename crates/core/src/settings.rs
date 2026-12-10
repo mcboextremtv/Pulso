@@ -20,6 +20,8 @@ pub struct Settings {
     /// Buscar cambios en las carpetas de música al abrir el reproductor
     pub auto_scan: bool,
     pub shuffle: bool,
+    /// Vista compacta de la lista (título y, debajo, los demás datos)
+    pub compact_view: bool,
     /// 0 = no repetir, 1 = repetir todo, 2 = repetir una
     pub repeat: u8,
     /// Última posición y tamaño de la ventana (píxeles físicos); `win_w` = 0 → no hay datos
@@ -45,6 +47,7 @@ impl Default for Settings {
             acoustid_key: String::new(),
             auto_scan: true,
             shuffle: false,
+            compact_view: false,
             repeat: 0,
             win_x: 0,
             win_y: 0,
@@ -78,6 +81,7 @@ impl Settings {
                 }
                 "auto_scan" => s.auto_scan = v != "false",
                 "shuffle" => s.shuffle = v == "true",
+                "compact_view" => s.compact_view = v == "true",
                 "repeat" => s.repeat = v.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "win_x" => s.win_x = v.parse::<i32>().unwrap_or(0).clamp(-32000, 32000),
                 "win_y" => s.win_y = v.parse::<i32>().unwrap_or(0).clamp(-32000, 32000),
@@ -113,6 +117,7 @@ impl Settings {
         add("acoustid_key", self.acoustid_key.clone());
         add("auto_scan", self.auto_scan.to_string());
         add("shuffle", self.shuffle.to_string());
+        add("compact_view", self.compact_view.to_string());
         add("repeat", self.repeat.to_string());
         add("win_x", self.win_x.to_string());
         add("win_y", self.win_y.to_string());
@@ -162,6 +167,7 @@ mod tests {
             audio_buffer: 16384,
             auto_scan: false,
             shuffle: true,
+            compact_view: true,
             repeat: 2,
             win_x: -1500,
             win_y: 60,

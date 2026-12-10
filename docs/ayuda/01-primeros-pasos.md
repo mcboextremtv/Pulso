@@ -16,8 +16,10 @@ Pulso es un reproductor de música libre, rápido y liviano: sin publicidad, sin
 
 ## Moverte por tu música
 
-- Las pestañas **Carpetas** y **Listas** (arriba a la izquierda) cambian cómo navegas: por el árbol de tus carpetas o por tus listas de reproducción.
+- Los botones de **carpeta** y de **lista** (arriba a la izquierda, junto al logo) cambian cómo navegas: por el árbol de tus carpetas o por tus listas de reproducción. Cada uno conserva su posición al volver a él.
+- Los botones cuadrados con iconos tienen todos el mismo diseño. Al pasar el ratón por encima, su nombre aparece abajo a la izquierda, bajo la lista.
 - El cuadro **Buscar** filtra por título, artista o álbum.
 - Haz clic en el nombre de una columna (Título, Artista, Álbum, Dur.) para ordenar; un segundo clic invierte el orden y un tercero vuelve al orden de carpeta.
-- **Agrupar por artista** reúne las canciones bajo el nombre de cada artista.
+- El botón de **agrupar por artista** (junto al buscador) reúne las canciones bajo el nombre de cada artista.
+- El botón de **vista compacta** (junto al anterior) muestra cada canción en dos líneas: el título y, debajo, el artista, el álbum y la duración. Deja más espacio para la letra. Las etiquetas de columna siguen sirviendo para ordenar.
 - Arrastra los divisores entre los paneles y los bordes de las columnas para cambiar su tamaño. Pulso recuerda tus medidas, la posición de la ventana y si estaba maximizada.

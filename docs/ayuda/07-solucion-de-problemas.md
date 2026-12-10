@@ -13,7 +13,7 @@ Para volver a los ajustes iniciales usa **Ajustes → Restablecer ajustes**: pid
 
 ## El registro
 
-`pulso.log` es un archivo de texto con lo que hizo Pulso: qué encontró cada escaneo, qué archivos no pudo leer y por qué, y cada consulta de identificación. Si algo falla, ábrelo con el Bloc de notas: casi siempre explica el motivo. Se renueva solo cuando crece demasiado.
+`pulso.log` es un archivo de texto con lo que hizo Pulso: qué encontró cada escaneo, qué archivos no pudo leer y por qué, y cada consulta de identificación. Si algo falla, ábrelo con el Bloc de notas: casi siempre explica el motivo. No crece sin límite: al llegar a 256 KB se guarda como `pulso.old.log` (sustituyendo a la copia anterior) y empieza uno nuevo, así que entre los dos ocupan como máximo unos 512 KB. No caduca por tiempo.
 
 ## Hay archivos que Pulso no puede leer
 

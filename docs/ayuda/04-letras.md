@@ -13,9 +13,13 @@
 
 Ambos se guardan junto al archivo de música.
 
+## Buscarla de nuevo
+
+El botón de la **flecha circular**, arriba en el panel de letra, vuelve a buscar la letra en LRCLIB sin abrir el editor. Si ya hay una letra guardada, pide confirmación antes de reemplazarla (por si la habías corregido a mano). Si no encuentra nada, se conserva la que había.
+
 ## Editarla tú
 
-El botón **Editar** del panel de letra abre un editor:
+El botón del **lápiz** del panel de letra abre un editor (y el de la **papelera** elimina la letra guardada):
 
 - Cambia el artista o el título y pulsa **Buscar letra** para consultar LRCLIB de nuevo.
 - **Buscar en la web** abre tu navegador con la búsqueda; copia la letra y pégala en el editor.

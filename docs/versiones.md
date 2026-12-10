@@ -13,10 +13,10 @@ Las versiones anteriores a la 1.8.0 mostraban 0.x.0, que correspondía a las ent
 
 ## Historial
 
+- **1.9.0**: botones cuadrados con iconos del mismo diseño en toda la interfaz (carpetas, listas, agrupar, vista compacta, añadir todas, letra, ajustes y ayuda) con su nombre al pasar el ratón; logo y nombre junto a las pestañas; vista compacta manual; botón para buscar la letra de nuevo sin entrar al editor; las listas laterales conservan su posición y la canción editada vuelve a la vista tras reordenarse; el registro se limita durante toda la sesión (256 KB, dos archivos como máximo).
 - **1.8.0**: mensaje claro al fallar guardar etiquetas (con el formato real del archivo en el registro); lista completa de archivos con problemas en `archivos-con-problemas.txt` y todos los fallos en el registro; motivos más precisos para contenedores mal identificados; «Acerca de» indica cuándo la revisión está en curso; nueva numeración.
 
 ## Pendiente
 
-- **1.9.0**: botones de icono (agrupar por artista, vista compacta, Carpetas y Listas) con el logo y el nombre en la barra lateral, y vista compacta manual.
 - **1.10.0**: renombrar archivos con el nombre ya corregido.
 - Decidido no hacer: mostrar en la biblioteca los archivos con etiquetas ilegibles (podría provocar cuelgues); se reevaluará más adelante.
