@@ -434,22 +434,32 @@ fn refresh_all(ui: Weak<MainWindow>, st: Shared) {
 /// (carpeta de datos). Se rehace en cada revisión, así que siempre está al día.
 fn write_problem_list() {
     let path = paths::data_dir().join("archivos-con-problemas.txt");
-    match Library::open(&paths::db_path()).and_then(|l| l.skipped_files(1_000_000)) {
-        Ok((0, _)) => {
-            let _ = std::fs::remove_file(&path);
+    let (read, write) = match Library::open(&paths::db_path()).and_then(|l| Ok((l.skipped_files(1_000_000)?, l.write_failures(1_000_000)?))) {
+        Ok(v) => v,
+        Err(e) => {
+            log::error(&format!("no se pudo consultar los archivos con problemas: {e}"));
+            return;
         }
-        Ok((n, list)) => {
-            let mut t = format!(
-                "Archivos que Pulso no pudo leer: {n}\r\n(se actualiza en cada revisión de la biblioteca)\r\n\r\n"
-            );
-            for (p, reason) in list {
-                t.push_str(&format!("{p}\r\n    motivo: {reason}\r\n\r\n"));
-            }
-            if let Err(e) = std::fs::write(&path, t) {
-                log::error(&format!("no se pudo escribir la lista de archivos con problemas: {e}"));
-            }
+    };
+    if read.0 == 0 && write.0 == 0 {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    let mut t = String::from("Archivos con problemas (se actualiza en cada revisión de la biblioteca)\r\n\r\n");
+    if read.0 > 0 {
+        t.push_str(&format!("== Archivos que Pulso no pudo leer: {} ==\r\n\r\n", read.0));
+        for (p, reason) in &read.1 {
+            t.push_str(&format!("{p}\r\n    motivo: {reason}\r\n\r\n"));
         }
-        Err(e) => log::error(&format!("no se pudo consultar los archivos con problemas: {e}")),
+    }
+    if write.0 > 0 {
+        t.push_str(&format!("== Archivos donde no se pudieron guardar etiquetas: {} ==\r\n\r\n", write.0));
+        for (p, reason) in &write.1 {
+            t.push_str(&format!("{p}\r\n    motivo: {reason}\r\n\r\n"));
+        }
+    }
+    if let Err(e) = std::fs::write(&path, t) {
+        log::error(&format!("no se pudo escribir la lista de archivos con problemas: {e}"));
     }
 }
 
@@ -932,21 +942,34 @@ fn about_markdown(st: &State, ui: &MainWindow) -> String {
 
 /// Parte de «Acerca de» con los archivos que no se pudieron leer (se consulta la base de datos).
 fn unreadable_markdown() -> String {
-    let Ok((count, list)) = Library::open(&paths::db_path()).and_then(|l| l.skipped_files(6)) else {
-        return String::new();
-    };
-    if count == 0 {
-        return String::new();
+    let lib = Library::open(&paths::db_path());
+    let Ok(lib) = lib else { return String::new() };
+    let mut md = String::new();
+    if let Ok((count, list)) = lib.skipped_files(6) {
+        if count > 0 {
+            md.push_str(&format!(
+                "\n## Archivos que no se pueden leer\n\nSon {count}. Pulso no los vuelve a intentar mientras no cambien; los primeros, con el motivo:\n\n"
+            ));
+            for (path, reason) in list {
+                let reason: String = reason.chars().take(110).collect();
+                md.push_str(&format!("- {path} — {reason}\n"));
+            }
+        }
     }
-    let mut md = format!(
-        "\n## Archivos que no se pueden leer\n\n\
-         Son {count}. Pulso no los vuelve a intentar mientras no cambien; los primeros, con el motivo:\n\n"
-    );
-    for (path, reason) in list {
-        let reason: String = reason.chars().take(90).collect();
-        md.push_str(&format!("- {path} — {reason}\n"));
+    if let Ok((count, list)) = lib.write_failures(6) {
+        if count > 0 {
+            md.push_str(&format!(
+                "\n## Archivos donde no se pueden guardar etiquetas\n\nSon {count}. Se pueden reproducir, pero no escribir etiquetas en ellos; los primeros, con el motivo:\n\n"
+            ));
+            for (path, reason) in list {
+                let reason: String = reason.chars().take(110).collect();
+                md.push_str(&format!("- {path} — {reason}\n"));
+            }
+        }
     }
-    md.push_str("\nLa lista completa, con la ruta de cada archivo, está en «archivos-con-problemas.txt» (botón «Abrir carpeta de datos»).\n");
+    if !md.is_empty() {
+        md.push_str("\nLa lista completa, con la ruta de cada archivo, está en «archivos-con-problemas.txt» (botón «Abrir carpeta de datos»).\n");
+    }
     md
 }
 
@@ -1598,6 +1621,9 @@ fn main() {
             if artist.trim().is_empty() {
                 (artist, title) = lyrics::guess_artist_title(&title);
             }
+            let clean = |s: &str| s.trim().trim_matches(|c: char| c.is_whitespace() || "-–—_.".contains(c)).to_string();
+            artist = clean(&artist);
+            title = clean(&title);
             if title.trim().is_empty() {
                 ui.set_tags_status("Escribe al menos el título para buscar por nombre.".into());
                 return;
@@ -1802,10 +1828,14 @@ fn main() {
                             tr.path,
                             pulso_core::library::describe_head(Path::new(&tr.path))
                         ));
+                        // También entra en la lista de archivos con problemas (no solo en el registro).
+                        let reason = pulso_core::library::save_failure_reason(Path::new(&tr.path), &raw);
+                        let _ = Library::open(&paths::db_path()).and_then(|l| l.mark_write_failure(Path::new(&tr.path), &reason));
                         pulso_core::library::explain_save_error(Path::new(&tr.path), &raw)
                     }
                     Ok(()) => String::new(),
                 };
+                write_problem_list();
                 let tr_id = tr.id;
                 let _ = weak.upgrade_in_event_loop(move |ui| match result {
                     Ok(()) => {

@@ -13,6 +13,7 @@ Las versiones anteriores a la 1.8.0 mostraban 0.x.0, que correspondía a las ent
 
 ## Historial
 
+- **1.9.1**: corrección del mensaje al fallar guardar etiquetas (decía «parece ser MP3» incluso cuando el archivo sí lo era; ahora indica que la etiqueta o la cabecera están dañadas); los archivos donde no se pueden guardar etiquetas entran en `archivos-con-problemas.txt` y en «Acerca de»; errores de etiquetas, red y audio en castellano; MusicBrainz reintenta solo cuando está saturado; cursor del buscador centrado.
 - **1.9.0**: botones cuadrados con iconos del mismo diseño en toda la interfaz (carpetas, listas, agrupar, vista compacta, añadir todas, letra, ajustes y ayuda) con su nombre al pasar el ratón; logo y nombre junto a las pestañas; vista compacta manual; botón para buscar la letra de nuevo sin entrar al editor; las listas laterales conservan su posición y la canción editada vuelve a la vista tras reordenarse; el registro se limita durante toda la sesión (256 KB, dos archivos como máximo).
 - **1.8.0**: mensaje claro al fallar guardar etiquetas (con el formato real del archivo en el registro); lista completa de archivos con problemas en `archivos-con-problemas.txt` y todos los fallos en el registro; motivos más precisos para contenedores mal identificados; «Acerca de» indica cuándo la revisión está en curso; nueva numeración.
 

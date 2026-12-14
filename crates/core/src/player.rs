@@ -287,11 +287,11 @@ type Out = Option<Open>;
 
 fn open_output(frames: u32) -> Result<Open, String> {
     let builder = OutputStreamBuilder::from_default_device()
-        .map_err(|e| format!("Sin dispositivo de audio: {e}"))?
+        .map_err(|e| format!("Sin dispositivo de audio: {}", crate::errors::es_audio(&e.to_string())))?
         .with_buffer_size(buffer_size(frames));
     let mut stream = builder
         .open_stream_or_fallback()
-        .map_err(|e| format!("No se pudo abrir el audio: {e}"))?;
+        .map_err(|e| format!("No se pudo abrir el audio: {}", crate::errors::es_audio(&e.to_string())))?;
     stream.log_on_drop(false);
     Ok(Open { stream, frames })
 }
@@ -308,7 +308,7 @@ fn start(path: &Path, out: &mut Out, volume: f32, frames: u32) -> Result<Started
         *out = Some(open_output(frames)?);
     }
     let file = File::open(path).map_err(|e| format!("No se pudo abrir el archivo: {e}"))?;
-    let dec = Decoder::try_from(file).map_err(|e| format!("Formato no compatible: {e}"))?;
+    let dec = Decoder::try_from(file).map_err(|e| format!("Formato no compatible: {}", crate::errors::es_audio(&e.to_string())))?;
     let (channels, rate, total) = (dec.channels(), dec.sample_rate(), dec.total_duration());
 
     let per_sec = (rate as usize * channels as usize).max(1);

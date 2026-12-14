@@ -6,6 +6,13 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.9.1 (correcciones)
+- **Guardar etiquetas:** el mensaje ya no se contradice. Si el archivo empieza como el formato que dice su extensión, indica que la etiqueta o la cabecera están dañadas y cómo resolverlo; si es de otro formato, lo dice.
+- **Archivos con problemas:** los archivos donde no se pueden guardar etiquetas entran también en `archivos-con-problemas.txt` y en *Acerca de* (antes solo quedaban en el registro).
+- **Errores en castellano:** etiquetas, red y audio.
+- **MusicBrainz:** reintenta (hasta 3 veces, respetando su tiempo de espera) cuando responde que está saturado, y la búsqueda por nombre limpia guiones sueltos.
+- **Buscador:** el cursor queda centrado verticalmente.
+
 ## Entrega 1.9.0
 - **Interfaz con botones cuadrados de esquinas redondeadas, del mismo tamaño y diseño en todas partes:** carpetas, listas, agrupar por artista, vista compacta, añadir todas, nueva lista/renombrar/eliminar, letra (buscar de nuevo, editar, eliminar), ajustes (engranaje) y ayuda («?»). Al pasar el ratón, su nombre aparece en la línea de estado. Logo y nombre junto a las pestañas.
 - **Vista compacta** (manual, se recuerda): título y, debajo, artista, álbum y duración; el artista se omite si es el mismo en toda la lista o si está agrupado.

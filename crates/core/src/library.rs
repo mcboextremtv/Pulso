@@ -153,6 +153,12 @@ impl Library {
              -- Carpetas de música del usuario (para actualizarlas al abrir y administrarlas)
              CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);
              -- Archivos que no se pudieron leer: no se reintentan hasta que cambien (fecha de modificación)
+             -- Archivos en los que no se pudieron guardar etiquetas (se olvidan cuando el archivo cambia)
+             CREATE TABLE IF NOT EXISTS writefail (
+                 path   TEXT PRIMARY KEY,
+                 mtime  INTEGER NOT NULL,
+                 reason TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS skipped (
                  path   TEXT PRIMARY KEY,
                  mtime  INTEGER NOT NULL,
@@ -226,7 +232,7 @@ impl Library {
                         }
                         Err(e) => {
                             stats.failed += 1;
-                            let reason = failure_reason(file, &e.to_string());
+                            let reason = failure_reason(file, &crate::errors::es_tags(&e.to_string()));
                             mark_bad.execute(params![path_s, mtime, reason])?;
                             // Se guardan todos (hasta un tope de seguridad) para registrarlos completos.
                             if stats.failures.len() < 2000 {
@@ -241,6 +247,22 @@ impl Library {
         for gone in stale.keys() {
             tx.execute("DELETE FROM tracks WHERE path = ?1", [gone])?;
             stats.removed += 1;
+        }
+        // Fallos de escritura de archivos que cambiaron o ya no existen: se olvidan.
+        {
+            let mut q = tx.prepare("SELECT path, mtime FROM writefail WHERE substr(path, 1, length(?1)) = ?1")?;
+            let rows: Vec<(String, i64)> =
+                q.query_map([&prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect();
+            drop(q);
+            if !rows.is_empty() {
+                let present: HashMap<String, i64> =
+                    files.iter().map(|(p, m)| (p.to_string_lossy().into_owned(), *m)).collect();
+                for (p, m) in rows {
+                    if present.get(&p) != Some(&m) {
+                        tx.execute("DELETE FROM writefail WHERE path = ?1", [&p])?;
+                    }
+                }
+            }
         }
         // Archivos anotados como ilegibles que ya no existen.
         for gone in skipped.keys() {
@@ -367,6 +389,7 @@ impl Library {
         let tx = self.conn.transaction()?;
         let n = tx.execute("DELETE FROM tracks WHERE substr(path, 1, length(?1)) = ?1", [&prefix])?;
         tx.execute("DELETE FROM skipped WHERE substr(path, 1, length(?1)) = ?1", [&prefix])?;
+        tx.execute("DELETE FROM writefail WHERE substr(path, 1, length(?1)) = ?1", [&prefix])?;
         tx.execute("DELETE FROM roots WHERE path = ?1", [base])?;
         tx.commit()?;
         Ok(n)
@@ -489,7 +512,32 @@ impl Library {
             "UPDATE tracks SET title = ?2, artist = ?3, album = ?4, mtime = ?5 WHERE id = ?1",
             params![id, title, artist.trim(), album.trim(), mtime],
         )?;
+        self.conn.execute("DELETE FROM writefail WHERE path = ?1", [path.to_string_lossy().as_ref()])?;
         Ok(())
+    }
+
+    /// Anota que no se pudieron guardar etiquetas en este archivo (queda en la lista de problemas).
+    pub fn mark_write_failure(&self, path: &Path, reason: &str) -> Result<()> {
+        let mtime = fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO writefail (path, mtime, reason) VALUES (?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET mtime = ?2, reason = ?3",
+            params![path.to_string_lossy().as_ref(), mtime, reason],
+        )?;
+        Ok(())
+    }
+
+    /// Archivos en los que no se pueden guardar etiquetas: (total, los primeros con su motivo).
+    pub fn write_failures(&self, limit: usize) -> Result<(usize, Vec<(String, String)>)> {
+        let count: i64 = self.conn.query_row("SELECT COUNT(*) FROM writefail", [], |r| r.get(0))?;
+        let mut q = self.conn.prepare("SELECT path, reason FROM writefail ORDER BY path COLLATE NOCASE LIMIT ?1")?;
+        let rows = q.query_map([limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok((count as usize, rows.filter_map(|r| r.ok()).collect()))
     }
 
     /// Árbol de carpetas de la biblioteca, aplanado y ordenado. Empieza debajo de la
@@ -593,21 +641,49 @@ pub fn describe_head(path: &Path) -> String {
     format!("extensión .{ext}, parece {}, primeros bytes: {}", sniff_format(&head).unwrap_or("desconocido"), hex.join(" "))
 }
 
-/// Mensaje comprensible cuando no se pueden escribir etiquetas en un archivo.
-pub fn explain_save_error(path: &Path, err: &str) -> String {
+/// ¿El formato visto por dentro corresponde a la extensión? `None` si no se conoce esa extensión.
+fn format_matches_extension(seen: &str, ext: &str) -> Option<bool> {
+    let expected = match ext {
+        "mp3" => "MP3",
+        "wav" => "WAV",
+        "flac" => "FLAC",
+        "ogg" => "OGG",
+        "m4a" | "mp4" => "M4A/MP4",
+        "aac" => "AAC",
+        _ => return None,
+    };
+    Some(seen.starts_with(expected))
+}
+
+/// Causa, en castellano, de que no se puedan escribir etiquetas en un archivo.
+pub fn save_failure_reason(path: &Path, err: &str) -> String {
     if !err.contains("No format could be determined") {
-        return format!("No se pudo guardar: {err}");
+        return crate::errors::es_tags(err);
     }
     let head = read_head(path);
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let inside = match sniff_format(&head) {
-        Some(f) => format!("por dentro parece ser {f}"),
-        None if !head.is_empty() && head.iter().all(|b| *b == 0) => "empieza con relleno vacío".to_string(),
+    match sniff_format(&head) {
+        // El contenido es de otro formato que el que dice la extensión.
+        Some(f) if format_matches_extension(f, &ext) == Some(false) => {
+            format!("el archivo se llama «.{ext}» pero por dentro parece ser {f}")
+        }
+        // El contenido sí corresponde a la extensión: lo dañado es la etiqueta o la cabecera.
+        Some(f) => format!("el archivo es «.{ext}» y empieza como un {f}, pero su etiqueta o su cabecera están dañadas"),
+        None if !head.is_empty() && head.iter().all(|b| *b == 0) => "el archivo empieza con relleno vacío".to_string(),
         None => "su contenido no se reconoce".to_string(),
-    };
-    format!(
-        "No se pudieron guardar las etiquetas: el archivo se llama «.{ext}» pero {inside}, o su cabecera está dañada. Se puede reproducir, pero no se pueden escribir etiquetas en él."
-    )
+    }
+}
+
+/// Mensaje comprensible cuando no se pueden escribir etiquetas en un archivo.
+pub fn explain_save_error(path: &Path, err: &str) -> String {
+    let reason = save_failure_reason(path, err);
+    if err.contains("No format could be determined") {
+        format!(
+            "No se pudieron guardar las etiquetas: {reason}. Se puede reproducir, pero no se pueden escribir etiquetas en él. Solución: quítale las etiquetas con otro programa y vuelve a editarlas aquí."
+        )
+    } else {
+        format!("No se pudo guardar: {reason}")
+    }
 }
 
 /// Motivo de un fallo de lectura. Si el contenido no corresponde a la extensión (un M4A guardado como
@@ -969,7 +1045,12 @@ mod tests {
         fs::write(&ceros, vec![0u8; 64]).unwrap();
         assert!(explain_save_error(&ceros, "No format could be determined from the provided file").contains("relleno vacío"));
         // Cualquier otro error pasa tal cual.
-        assert_eq!(explain_save_error(&falso, "disco lleno"), "No se pudo guardar: disco lleno");
+        assert!(explain_save_error(&falso, "disco lleno").contains("disco lleno"));
+        // Un MP3 que empieza como MP3: lo dañado es la etiqueta, no hay contradicción con la extensión.
+        let id3 = dir.join("etiqueta.mp3");
+        fs::write(&id3, b"ID3\x03\x00\x00\x00\x00\x20\x64PRIV\x00\x00").unwrap();
+        let m = explain_save_error(&id3, "No format could be determined from the provided file");
+        assert!(m.contains("dañadas") && !m.contains("parece ser") && m.contains("Solución"), "{m}");
         assert!(describe_head(&falso).contains("66 74 79 70"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -985,6 +1066,33 @@ mod tests {
         let real = dir.join("b.wav");
         fs::write(&real, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
         assert_eq!(failure_reason(&real, "dañado"), "dañado");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_failures_are_listed_and_forgotten_when_fixed() {
+        let dir = std::env::temp_dir().join(format!("pulso-wf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.wav");
+        fs::write(&f, silent_wav(1)).unwrap();
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.scan(&dir, |_| {}).unwrap();
+        lib.mark_write_failure(&f, "etiqueta dañada").unwrap();
+        assert_eq!(lib.write_failures(5).unwrap().0, 1);
+        // Un escaneo con el archivo sin cambios conserva la nota…
+        lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!(lib.write_failures(5).unwrap().0, 1);
+        // …y si el archivo cambia (quizá lo arreglaron), se olvida.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(90);
+        fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(later).unwrap();
+        lib.scan(&dir, |_| {}).unwrap();
+        assert_eq!(lib.write_failures(5).unwrap().0, 0);
+        // Guardar con éxito también la quita.
+        lib.mark_write_failure(&f, "x").unwrap();
+        let id = lib.search("", 5).unwrap()[0].id;
+        lib.apply_tags(id, &f, "T", "A", "B").unwrap();
+        assert_eq!(lib.write_failures(5).unwrap().0, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

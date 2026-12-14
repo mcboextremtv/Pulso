@@ -41,16 +41,32 @@ pub fn search(artist: &str, title: &str) -> Result<Vec<Candidate>> {
     if title.trim().is_empty() {
         return Err("escribe al menos el título".into());
     }
-    wait_turn();
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).user_agent(crate::USER_AGENT).build();
     let q = build_query(artist, title);
-    let body = match agent.get(URL).query("query", &q).query("fmt", "json").query("limit", "12").call() {
-        Ok(r) => r.into_string()?,
-        Err(ureq::Error::Status(503, _)) => {
-            return Err("MusicBrainz pide esperar un momento; inténtalo de nuevo en unos segundos".into())
+    // MusicBrainz responde 503 (o 429) cuando hay demasiadas consultas en su conjunto, aunque Pulso
+    // respete su límite; se reintenta un par de veces respetando el tiempo que ellos indican.
+    let mut attempt = 0u64;
+    let body = loop {
+        wait_turn();
+        match agent.get(URL).query("query", &q).query("fmt", "json").query("limit", "12").call() {
+            Ok(r) => break r.into_string()?,
+            Err(ureq::Error::Status(429 | 503, resp)) => {
+                attempt += 1;
+                if attempt >= 3 {
+                    return Err("MusicBrainz está saturado en este momento (se intentó 3 veces); prueba de nuevo en un minuto".into());
+                }
+                let wait = resp
+                    .header("Retry-After")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(2 * attempt)
+                    .clamp(1, 8);
+                std::thread::sleep(Duration::from_secs(wait));
+            }
+            Err(ureq::Error::Status(code, _)) => return Err(format!("MusicBrainz respondió con el error {code}").into()),
+            Err(ureq::Error::Transport(t)) => {
+                return Err(format!("no se pudo conectar con MusicBrainz: {}", crate::errors::es_net(&t)).into())
+            }
         }
-        Err(ureq::Error::Status(code, _)) => return Err(format!("MusicBrainz respondió con el error {code}").into()),
-        Err(ureq::Error::Transport(t)) => return Err(format!("no se pudo conectar con MusicBrainz ({t})").into()),
     };
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "respuesta inesperada de MusicBrainz")?;
     Ok(parse_search(&v))

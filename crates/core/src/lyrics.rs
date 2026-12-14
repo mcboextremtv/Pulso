@@ -66,7 +66,7 @@ fn get_json(agent: &ureq::Agent, url: &str, params: &[(&str, &str)]) -> Result<O
             Err(format!("el servicio de letras respondió con el error {code}").into())
         }
         Err(ureq::Error::Transport(t)) => {
-            Err(format!("no se pudo conectar con el servicio de letras ({t})").into())
+            Err(format!("no se pudo conectar con el servicio de letras: {}", crate::errors::es_net(&t)).into())
         }
     }
 }

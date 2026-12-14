@@ -145,7 +145,9 @@ pub fn lookup(client_key: &str, fingerprint: &str, duration_secs: u32) -> Result
         Ok(r) => r.into_string()?,
         // AcoustID responde con un código HTTP de error y un JSON que explica el motivo.
         Err(ureq::Error::Status(_, r)) => r.into_string().unwrap_or_default(),
-        Err(ureq::Error::Transport(t)) => return Err(format!("no se pudo conectar con AcoustID ({t})").into()),
+        Err(ureq::Error::Transport(t)) => {
+            return Err(format!("no se pudo conectar con AcoustID: {}", crate::errors::es_net(&t)).into())
+        }
     };
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "respuesta inesperada de AcoustID")?;
     let mut l = parse_response(&v)?;

@@ -1,4 +1,5 @@
 //! Núcleo de Pulso: no depende de ninguna interfaz gráfica.
+pub mod errors;
 pub mod identify;
 pub mod library;
 pub mod log;

@@ -7,7 +7,7 @@ Todo está en la carpeta `%APPDATA%\Pulso` (en **Ayuda → Acerca de** hay un bo
 - `library.db`: la biblioteca y las listas.
 - `settings.txt`: tus ajustes (tamaños, orden, clave de AcoustID…).
 - `pulso.log`: el registro de actividad.
-- `archivos-con-problemas.txt`: la lista completa de archivos que Pulso no pudo leer, con su ruta y el motivo. Se rehace en cada revisión de la biblioteca.
+- `archivos-con-problemas.txt`: la lista completa de archivos que Pulso no pudo leer o en los que no pudo guardar etiquetas, con su ruta y el motivo. Se rehace en cada revisión de la biblioteca.
 
 Para volver a los ajustes iniciales usa **Ajustes → Restablecer ajustes**: pide confirmación y no toca tu biblioteca, tus listas, tus letras ni tu clave de AcoustID. Tu música nunca se guarda aquí.
 
@@ -17,7 +17,7 @@ Para volver a los ajustes iniciales usa **Ajustes → Restablecer ajustes**: pid
 
 ## Hay archivos que Pulso no puede leer
 
-Mira **archivos-con-problemas.txt** en la carpeta de datos. El motivo es el mensaje de la biblioteca de etiquetas y a veces no es exacto, pero la ruta sí lo es. Pulso añade una pista cuando el contenido no corresponde a la extensión (por ejemplo, «el contenido parece ser M4A pero la extensión es .mp3»). Los casos más comunes son archivos con la extensión equivocada, con etiquetas dañadas (suele arreglarse quitándoselas con otro programa) o incompletos.
+Mira **archivos-con-problemas.txt** en la carpeta de datos. El motivo es el mensaje de la biblioteca de etiquetas y a veces no es exacto, pero la ruta sí lo es. Pulso añade una pista cuando el contenido no corresponde a la extensión (por ejemplo, «el contenido parece ser M4A pero la extensión es .mp3»). Los casos más comunes son archivos con la extensión equivocada, con etiquetas dañadas (suele arreglarse quitándoselas con otro programa) o incompletos. Todos los motivos están en castellano; si alguno no lo estuviera, lleva entre paréntesis el detalle técnico original.
 
 ## Una canción nueva no aparece
 

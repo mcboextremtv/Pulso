@@ -481,8 +481,10 @@ export component MainWindow inherits Window {
                         border-radius: 8px;
                         search-input := TextInput {
                             x: 12px;
-                            y: (parent.height - self.height) / 2;
+                            y: 0px;
                             width: parent.width - 24px;
+                            height: parent.height;
+                            vertical-alignment: center;
                             color: #ffffff;
                             font-size: 14px;
                             edited => { root.search(self.text); }
