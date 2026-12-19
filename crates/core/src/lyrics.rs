@@ -256,10 +256,28 @@ pub fn url_encode(s: &str) -> String {
     out
 }
 
-/// Dirección de búsqueda web para que el usuario copie la letra a mano.
-pub fn web_search_url(artist: &str, title: &str) -> String {
-    let q = format!("{artist} {title} letra");
+/// Sitios a los que lleva «Buscar en la web»: (nombre, términos que se añaden a la búsqueda).
+/// La búsqueda se hace en Google limitada al sitio con `site:`, que funciona aunque el sitio cambie
+/// sus direcciones internas. La persona abre el resultado y pega la letra a mano; Pulso no lee esas páginas.
+/// El orden debe coincidir con la lista del selector de la interfaz.
+pub const WEB_SITES: &[(&str, &str)] = &[
+    ("Google", "letra"),
+    ("Megalobiz", "lrc site:megalobiz.com"),
+    ("Genius", "letra site:genius.com"),
+    ("Musixmatch", "lyrics site:musixmatch.com"),
+    ("Letras.com", "letra site:letras.com"),
+];
+
+/// Dirección de búsqueda web en el sitio elegido (índice de `WEB_SITES`; si no existe, Google).
+pub fn web_search_url_for(site: usize, artist: &str, title: &str) -> String {
+    let (_, extra) = WEB_SITES.get(site).copied().unwrap_or(WEB_SITES[0]);
+    let q = format!("{artist} {title} {extra}");
     format!("https://www.google.com/search?q={}", url_encode(q.trim()))
+}
+
+/// Búsqueda general en Google (el primer sitio de la lista).
+pub fn web_search_url(artist: &str, title: &str) -> String {
+    web_search_url_for(0, artist, title)
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +358,9 @@ mod tests {
     fn encodes_urls() {
         assert_eq!(url_encode("Celia Cruz & año"), "Celia+Cruz+%26+a%C3%B1o");
         assert!(web_search_url("A", "B c").ends_with("q=A+B+c+letra"));
+        assert!(web_search_url_for(1, "A", "B").ends_with("q=A+B+lrc+site%3Amegalobiz.com"));
+        assert!(web_search_url_for(99, "A", "B").ends_with("q=A+B+letra")); // índice inválido: Google
+        assert_eq!(WEB_SITES.len(), 5);
     }
 
     #[test]

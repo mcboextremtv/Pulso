@@ -6,6 +6,12 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.9.2 (mejoras pequeñas)
+- **Buscar en la web con sitio a elegir** (letras): Google, Megalobiz, Genius, Musixmatch o Letras.com. La búsqueda se hace en Google limitada al sitio; la persona abre el resultado y pega la letra. Pulso no lee esas páginas.
+- **Diagnóstico preciso de MP3 con relleno:** mide la etiqueta y los bytes de relleno hasta el audio (Pulso tolera 1024). Ayuda → Solución de problemas trae el comando de ffmpeg que lo arregla. No se añade reparación dentro de Pulso (modificaría los archivos).
+- **Arranque:** el diagnóstico separa «preparar el dibujo» de «crear la ventana».
+- **`.gitattributes`:** fin de línea uniforme (sin los avisos LF/CRLF de Git).
+
 ## Entrega 1.9.1 (correcciones)
 - **Guardar etiquetas:** el mensaje ya no se contradice. Si el archivo empieza como el formato que dice su extensión, indica que la etiqueta o la cabecera están dañadas y cómo resolverlo; si es de otro formato, lo dice.
 - **Archivos con problemas:** los archivos donde no se pueden guardar etiquetas entran también en `archivos-con-problemas.txt` y en *Acerca de* (antes solo quedaban en el registro).

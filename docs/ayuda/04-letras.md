@@ -22,7 +22,7 @@ El botón de la **flecha circular**, arriba en el panel de letra, vuelve a busca
 El botón del **lápiz** del panel de letra abre un editor (y el de la **papelera** elimina la letra guardada):
 
 - Cambia el artista o el título y pulsa **Buscar letra** para consultar LRCLIB de nuevo.
-- **Buscar en la web** abre tu navegador con la búsqueda; copia la letra y pégala en el editor.
+- **Buscar en la web** abre tu navegador con la búsqueda en el sitio que elijas en la lista «Buscar en la web en» (Google, Megalobiz, Genius, Musixmatch o Letras.com); copia la letra y pégala en el editor. Pulso no lee esas páginas: lo haces tú. Se recuerda tu elección.
 - Corrige el texto y pulsa **Guardar**. Si el texto trae marcas `[mm:ss.xx]`, se sincroniza.
 - **Eliminar** borra la letra guardada.
 

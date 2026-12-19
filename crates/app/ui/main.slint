@@ -1,4 +1,4 @@
-import { ListView, ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
+import { ListView, ScrollView, LineEdit, TextEdit, ComboBox } from "std-widgets.slint";
 
 export struct TrackItem { id: int, index: int, header: bool, title: string, artist: string, album: string, duration: string, detail: string }
 export struct LyricLine { text: string, current: bool }
@@ -243,7 +243,8 @@ export component MainWindow inherits Window {
     in-out property <string> sort-col: "";
     in-out property <bool> sort-desc: false;
     in-out property <bool> group-artist: false;
-    in-out property <bool> compact: false;          // vista compacta: título y, debajo, los demás datos
+    in-out property <bool> compact: false;
+    in-out property <int> web-site: 0;               // sitio de «Buscar en la web» (letras)          // vista compacta: título y, debajo, los demás datos
     in-out property <string> hint: "";               // nombre del botón sobre el que está el ratón
     property <length> row-h: root.compact ? 56px : 40px;
     in-out property <int> audio-buffer: 8192;
@@ -700,6 +701,16 @@ export component MainWindow inherits Window {
                         Text { text: root.edit-name; color: #c4c7cc; font-size: 12px; overflow: elide; }
                         LineEdit { placeholder-text: "Artista"; text <=> root.edit-artist; }
                         LineEdit { placeholder-text: "Título"; text <=> root.edit-title; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Buscar en la web en:"; color: #9aa0a6; font-size: 12px; vertical-alignment: center; }
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                model: ["Google", "Megalobiz", "Genius", "Musixmatch", "Letras.com"];
+                                current-index <=> root.web-site;
+                                selected(v) => { root.layout-changed(); }
+                            }
+                        }
                         HorizontalLayout {
                             spacing: 6px;
                             TextButton { label: "Buscar letra"; clicked => { root.search-lyrics(root.edit-artist, root.edit-title); } }

@@ -641,6 +641,85 @@ pub fn describe_head(path: &Path) -> String {
     format!("extensión .{ext}, parece {}, primeros bytes: {}", sniff_format(&head).unwrap_or("desconocido"), hex.join(" "))
 }
 
+/// Cuánto relleno tolera la biblioteca de etiquetas entre la etiqueta ID3 y el primer fragmento de audio.
+pub const MAX_JUNK_BYTES: usize = 1024;
+
+/// Disposición del principio de un MP3: etiquetas ID3 y relleno hasta el primer fragmento de audio.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mp3Layout {
+    /// Bytes que ocupan las etiquetas ID3 del principio (si hay varias seguidas, todas).
+    pub tag_size: usize,
+    /// Bytes de relleno o basura entre la última etiqueta y el primer fragmento de audio válido.
+    pub junk_bytes: usize,
+}
+
+/// Longitud de un fragmento MPEG de audio si su cabecera es válida (4 bytes).
+fn mpeg_frame_len(h: &[u8]) -> Option<usize> {
+    if h.len() < 4 || h[0] != 0xFF || h[1] & 0xE0 != 0xE0 {
+        return None;
+    }
+    let version = (h[1] >> 3) & 3; // 0 = MPEG 2.5, 2 = MPEG 2, 3 = MPEG 1, 1 = reservado
+    let layer = (h[1] >> 1) & 3; // 1 = III, 2 = II, 3 = I, 0 = reservado
+    let (br_idx, sr_idx, pad) = ((h[2] >> 4) as usize, ((h[2] >> 2) & 3) as usize, ((h[2] >> 1) & 1) as usize);
+    if version == 1 || layer == 0 || br_idx == 0 || br_idx == 15 || sr_idx == 3 {
+        return None;
+    }
+    const V1_L1: [usize; 15] = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
+    const V1_L2: [usize; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+    const V1_L3: [usize; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+    const V2_L1: [usize; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
+    const V2_L23: [usize; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    let kbps = match (version, layer) {
+        (3, 3) => V1_L1[br_idx],
+        (3, 2) => V1_L2[br_idx],
+        (3, _) => V1_L3[br_idx],
+        (_, 3) => V2_L1[br_idx],
+        _ => V2_L23[br_idx],
+    };
+    let rate = match version {
+        3 => [44100, 48000, 32000][sr_idx],
+        2 => [22050, 24000, 16000][sr_idx],
+        _ => [11025, 12000, 8000][sr_idx],
+    };
+    let bitrate = kbps * 1000;
+    Some(match (layer, version) {
+        (3, _) => (12 * bitrate / rate + pad) * 4,
+        (1, 3) | (2, _) => 144 * bitrate / rate + pad,
+        _ => 72 * bitrate / rate + pad, // capa III de MPEG 2 / 2.5
+    })
+}
+
+/// Analiza el principio de un MP3 con etiqueta ID3: tamaño de las etiquetas y relleno hasta el audio.
+/// Lee solo los primeros 128 KB. `None` si no empieza con ID3 o no se encuentra audio MP3 válido.
+pub fn analyze_mp3_head(path: &Path) -> Option<Mp3Layout> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 128 * 1024];
+    let n = fs::File::open(path).and_then(|mut f| f.read(&mut buf)).ok()?;
+    let buf = &buf[..n];
+    let mut pos = 0usize;
+    // Etiquetas ID3 (puede haber varias seguidas, algo habitual en archivos retocados muchas veces).
+    while pos + 10 <= buf.len() && &buf[pos..pos + 3] == b"ID3" {
+        let size = buf[pos + 6..pos + 10].iter().fold(0usize, |a, b| (a << 7) | (*b & 0x7F) as usize);
+        let footer = if buf[pos + 5] & 0x10 != 0 { 10 } else { 0 };
+        pos += 10 + size + footer;
+    }
+    if pos == 0 {
+        return None;
+    }
+    // Primer fragmento válido, confirmado por otro fragmento válido justo a continuación.
+    let mut i = pos;
+    while i + 4 <= buf.len() {
+        if let Some(len) = mpeg_frame_len(&buf[i..]) {
+            let j = i + len;
+            if j + 4 <= buf.len() && mpeg_frame_len(&buf[j..]).is_some() {
+                return Some(Mp3Layout { tag_size: pos, junk_bytes: i - pos });
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 /// ¿El formato visto por dentro corresponde a la extensión? `None` si no se conoce esa extensión.
 fn format_matches_extension(seen: &str, ext: &str) -> Option<bool> {
     let expected = match ext {
@@ -667,7 +746,19 @@ pub fn save_failure_reason(path: &Path, err: &str) -> String {
         Some(f) if format_matches_extension(f, &ext) == Some(false) => {
             format!("el archivo se llama «.{ext}» pero por dentro parece ser {f}")
         }
-        // El contenido sí corresponde a la extensión: lo dañado es la etiqueta o la cabecera.
+        // El contenido sí corresponde a la extensión: se mide qué hay entre la etiqueta y el audio.
+        Some(f) if f.starts_with("MP3") => match analyze_mp3_head(path) {
+            Some(l) if l.junk_bytes > MAX_JUNK_BYTES => format!(
+                "el archivo es «.{ext}» y tiene una etiqueta de {} bytes seguida de {} bytes de relleno antes del audio (Pulso tolera hasta {MAX_JUNK_BYTES})",
+                l.tag_size, l.junk_bytes
+            ),
+            Some(l) if l.junk_bytes > 0 => format!(
+                "el archivo es «.{ext}» y tiene {} bytes de relleno entre la etiqueta y el audio, y su estructura no es válida",
+                l.junk_bytes
+            ),
+            None => format!("el archivo es «.{ext}» y empieza con una etiqueta, pero no se encuentra audio MP3 válido detrás (¿incompleto o de otro formato?)"),
+            _ => format!("el archivo es «.{ext}» y empieza como un {f}, pero su etiqueta o su cabecera están dañadas"),
+        },
         Some(f) => format!("el archivo es «.{ext}» y empieza como un {f}, pero su etiqueta o su cabecera están dañadas"),
         None if !head.is_empty() && head.iter().all(|b| *b == 0) => "el archivo empieza con relleno vacío".to_string(),
         None => "su contenido no se reconoce".to_string(),
@@ -679,7 +770,12 @@ pub fn explain_save_error(path: &Path, err: &str) -> String {
     let reason = save_failure_reason(path, err);
     if err.contains("No format could be determined") {
         format!(
-            "No se pudieron guardar las etiquetas: {reason}. Se puede reproducir, pero no se pueden escribir etiquetas en él. Solución: quítale las etiquetas con otro programa y vuelve a editarlas aquí."
+            "No se pudieron guardar las etiquetas: {reason}. Se puede reproducir, pero no se pueden escribir etiquetas en él. {}",
+            if reason.contains("bytes de relleno") {
+                "Solución: recorta ese relleno con otro programa (por ejemplo ffmpeg; ver Ayuda → Solución de problemas) y vuelve a editarlas aquí."
+            } else {
+                "Solución: quítale las etiquetas con otro programa y vuelve a editarlas aquí."
+            }
         )
     } else {
         format!("No se pudo guardar: {reason}")
@@ -1047,10 +1143,23 @@ mod tests {
         // Cualquier otro error pasa tal cual.
         assert!(explain_save_error(&falso, "disco lleno").contains("disco lleno"));
         // Un MP3 que empieza como MP3: lo dañado es la etiqueta, no hay contradicción con la extensión.
+        // Etiqueta sin audio detrás: el mensaje lo dice con precisión.
         let id3 = dir.join("etiqueta.mp3");
         fs::write(&id3, b"ID3\x03\x00\x00\x00\x00\x20\x64PRIV\x00\x00").unwrap();
         let m = explain_save_error(&id3, "No format could be determined from the provided file");
-        assert!(m.contains("dañadas") && !m.contains("parece ser") && m.contains("Solución"), "{m}");
+        assert!(m.contains("no se encuentra audio MP3 válido") && !m.contains("parece ser") && m.contains("Solución"), "{m}");
+        // Audio justo tras la etiqueta (sin relleno) y aun así falla: lo dañado es la etiqueta o la cabecera.
+        let mut ok = b"ID3\x03\x00\x00\x00\x00\x00\x0A".to_vec();
+        ok.extend(vec![0u8; 10]);
+        for _ in 0..3 {
+            let mut frame = vec![0u8; 417];
+            frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            ok.extend(frame);
+        }
+        let sano = dir.join("sano.mp3");
+        fs::write(&sano, &ok).unwrap();
+        let m = explain_save_error(&sano, "No format could be determined from the provided file");
+        assert!(m.contains("dañadas") && !m.contains("parece ser"), "{m}");
         assert!(describe_head(&falso).contains("66 74 79 70"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1093,6 +1202,50 @@ mod tests {
         let id = lib.search("", 5).unwrap()[0].id;
         lib.apply_tags(id, &f, "T", "A", "B").unwrap();
         assert_eq!(lib.write_failures(5).unwrap().0, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn measures_junk_between_the_tag_and_the_audio() {
+        let dir = std::env::temp_dir().join(format!("pulso-junk-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Etiqueta ID3v2.3 de 2114 bytes (como el archivo real), 1968 bytes de basura y tres fragmentos MPEG1 capa III
+        // de 128 kbps a 44,1 kHz (417 bytes cada uno).
+        let mut data = b"ID3\x03\x00\x00\x00\x00\x10\x42".to_vec();
+        data.extend(vec![0u8; 2114]);
+        let mut junk = vec![0u8; 1968];
+        junk[..4].copy_from_slice(b"\x00\x00La"); // restos de texto, como en el archivo real
+        data.extend(junk);
+        for _ in 0..3 {
+            let mut frame = vec![0u8; 417];
+            frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            data.extend(frame);
+        }
+        let f = dir.join("conbasura.mp3");
+        fs::write(&f, &data).unwrap();
+        assert_eq!(analyze_mp3_head(&f), Some(Mp3Layout { tag_size: 2124, junk_bytes: 1968 }));
+        let msg = explain_save_error(&f, "No format could be determined from the provided file");
+        assert!(msg.contains("1968 bytes de relleno") && msg.contains("tolera hasta 1024") && msg.contains("ffmpeg"), "{msg}");
+
+        // Sin basura: el audio empieza justo tras la etiqueta.
+        let mut limpio = b"ID3\x03\x00\x00\x00\x00\x00\x0A".to_vec();
+        limpio.extend(vec![0u8; 10]);
+        for _ in 0..3 {
+            let mut frame = vec![0u8; 417];
+            frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            limpio.extend(frame);
+        }
+        let g = dir.join("limpio.mp3");
+        fs::write(&g, &limpio).unwrap();
+        assert_eq!(analyze_mp3_head(&g), Some(Mp3Layout { tag_size: 20, junk_bytes: 0 }));
+        // Una etiqueta sin audio MP3 válido detrás.
+        let h = dir.join("sinaudio.mp3");
+        fs::write(&h, b"ID3\x03\x00\x00\x00\x00\x00\x0Axxxxxxxxxxzzzzzzzz").unwrap();
+        assert_eq!(analyze_mp3_head(&h), None);
+        // Longitud de fragmento conocida y cabeceras inválidas.
+        assert_eq!(mpeg_frame_len(&[0xFF, 0xFB, 0x90, 0x00]), Some(417));
+        assert_eq!(mpeg_frame_len(&[0xFF, 0xFB, 0xF0, 0x00]), None); // tasa de bits inválida
+        assert_eq!(mpeg_frame_len(&[0xFF, 0xE9, 0x90, 0x00]), None); // versión reservada
         let _ = fs::remove_dir_all(&dir);
     }
 }

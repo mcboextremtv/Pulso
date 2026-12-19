@@ -1,0 +1,7 @@
+# Fin de línea uniforme: evita los avisos «LF will be replaced by CRLF» de Git en Windows.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.zip binary

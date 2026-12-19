@@ -63,6 +63,7 @@ struct State {
     focus_track: Option<i64>,
     renderer: String,
     phase_new_ms: u128,
+    phase_backend_ms: u128,
     phase_show_ms: u128,
     /// Qué se está confirmando en el diálogo de confirmación
     confirm: ConfirmKind,
@@ -164,6 +165,7 @@ fn save_settings(ui: &MainWindow) {
     s.auto_scan = ui.get_auto_scan();
     s.shuffle = ui.get_shuffle();
     s.compact_view = ui.get_compact();
+    s.web_site = ui.get_web_site().max(0) as u8;
     s.repeat = ui.get_repeat().clamp(0, 2) as u8;
     if let Some(r) = current_window_rect(ui) {
         (s.win_x, s.win_y, s.win_w, s.win_h) = (r.x, r.y, r.w, r.h);
@@ -914,7 +916,7 @@ fn about_markdown(st: &State, ui: &MainWindow) -> String {
          - Proyecto: https://github.com/mcboextremtv/Pulso\n\n\
          ## Diagnóstico de esta sesión\n\n\
          - Dibujo: {renderer}\n\
-         - Arranque: la ventana estuvo lista en {startup} ms (crear la ventana {phase_new} ms, mostrarla {phase_show} ms)\n\
+         - Arranque: la ventana estuvo lista en {startup} ms (preparar el dibujo {phase_backend} ms, crear la ventana {phase_window} ms, mostrarla {phase_show} ms)\n\
          - Biblioteca: {total} canciones en total; la lista que ves ({shown}) se cargó en {view_ms} ms\n\
          - Última actualización de la biblioteca: {scan}\n\
          - Desglose de esa actualización: {scan_detail}\n\
@@ -927,7 +929,8 @@ fn about_markdown(st: &State, ui: &MainWindow) -> String {
         renderer = if st.renderer.is_empty() { "—" } else { st.renderer.as_str() },
         scan_detail = if st.last_scan_detail.is_empty() { "—".to_string() } else { st.last_scan_detail.clone() },
         startup = st.startup_ms,
-        phase_new = st.phase_new_ms,
+        phase_backend = st.phase_backend_ms,
+        phase_window = st.phase_new_ms.saturating_sub(st.phase_backend_ms),
         phase_show = st.phase_show_ms,
         total = ui.get_library_count(),
         shown = st.view_count,
@@ -1020,6 +1023,7 @@ fn main() {
         .backend_name("winit".into())
         .renderer_name(renderer.clone())
         .select();
+    let phase_backend_ms = t0.elapsed().as_millis(); // preparar el dibujo (GPU, tipografías del sistema…)
     let ui = match MainWindow::new() {
         Ok(ui) => ui,
         Err(e) => {
@@ -1058,6 +1062,7 @@ fn main() {
     ui.set_shuffle(cfg.shuffle);
     ui.set_repeat(cfg.repeat as i32);
     ui.set_compact(cfg.compact_view);
+    ui.set_web_site(cfg.web_site as i32);
     let st: Shared = Arc::new(Mutex::new(State {
         shuffle: cfg.shuffle,
         repeat: cfg.repeat,
@@ -1336,6 +1341,7 @@ fn main() {
                     ui.set_shuffle(cfg.shuffle);
                     ui.set_repeat(cfg.repeat as i32);
                     ui.set_compact(cfg.compact_view);
+                    ui.set_web_site(cfg.web_site as i32);
                     p.set_buffer(cfg.audio_buffer);
                     {
                         let mut g = st.lock_safe();
@@ -1719,7 +1725,13 @@ fn main() {
             });
         }
     });
-    ui.on_web_lyrics(|artist, title| open_url(&lyrics::web_search_url(&artist, &title)));
+    ui.on_web_lyrics({
+        let w = ui.as_weak();
+        move |artist, title| {
+            let site = w.upgrade().map(|u| u.get_web_site().max(0) as usize).unwrap_or(0);
+            open_url(&lyrics::web_search_url_for(site, &artist, &title));
+        }
+    });
     ui.on_save_lyrics({
         let (w, st) = (ui.as_weak(), st.clone());
         move |text| {
@@ -1929,10 +1941,11 @@ fn main() {
                 g.startup_ms = ms;
                 g.renderer = renderer.clone();
                 g.phase_new_ms = phase_new_ms;
+                g.phase_backend_ms = phase_backend_ms;
                 g.phase_show_ms = phase_show_cell.load(Ordering::SeqCst) as u128;
             }
             log::info(&format!(
-                "ventana lista en {ms} ms (crear {phase_new_ms} ms, mostrar {} ms; dibujo: {renderer})",
+                "ventana lista en {ms} ms (preparar el dibujo {phase_backend_ms} ms, hasta crear la ventana {phase_new_ms} ms, mostrar {} ms; dibujo: {renderer})",
                 phase_show_cell.load(Ordering::SeqCst)
             ));
             if bench {

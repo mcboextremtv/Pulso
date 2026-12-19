@@ -19,6 +19,14 @@ Para volver a los ajustes iniciales usa **Ajustes → Restablecer ajustes**: pid
 
 Mira **archivos-con-problemas.txt** en la carpeta de datos. El motivo es el mensaje de la biblioteca de etiquetas y a veces no es exacto, pero la ruta sí lo es. Pulso añade una pista cuando el contenido no corresponde a la extensión (por ejemplo, «el contenido parece ser M4A pero la extensión es .mp3»). Los casos más comunes son archivos con la extensión equivocada, con etiquetas dañadas (suele arreglarse quitándoselas con otro programa) o incompletos. Todos los motivos están en castellano; si alguno no lo estuviera, lleva entre paréntesis el detalle técnico original.
 
+## Un MP3 con relleno entre la etiqueta y el audio
+
+Si al guardar etiquetas Pulso dice que hay «N bytes de relleno» entre la etiqueta y el audio, el archivo suena bien pero su estructura no es limpia: en algún momento la etiqueta se redujo y quedó el sobrante. Pulso solo admite hasta 1024 bytes de relleno. Se arregla copiando el audio a un archivo nuevo, sin recodificarlo, con ffmpeg (un programa aparte, ffmpeg.org):
+
+ffmpeg -i "archivo.mp3" -c:a copy -id3v2_version 3 -write_id3v1 0 "archivo_limpio.mp3"
+
+Comprueba que el archivo nuevo suena bien y dura lo mismo antes de reemplazar el original; después Pulso podrá guardar etiquetas en él. Pulso no hace esta reparación por sí mismo, porque modificaría tus archivos.
+
 ## Una canción nueva no aparece
 
 - Comprueba en **Ajustes → Biblioteca** que su carpeta está en la lista y sin el aviso «no disponible».
