@@ -516,6 +516,37 @@ impl Library {
         Ok(())
     }
 
+    /// Busca una canción de la biblioteca por su ruta (sin distinguir mayúsculas, como Windows).
+    pub fn find_by_path(&self, path: &str) -> Result<Option<Track>> {
+        let mut q = self.conn.prepare(
+            "SELECT id, path, title, artist, album, duration_ms FROM tracks WHERE path = ?1 COLLATE NOCASE LIMIT 1",
+        )?;
+        let mut rows = q.query_map([path], |r| {
+            Ok(Track {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                title: r.get(2)?,
+                artist: r.get(3)?,
+                album: r.get(4)?,
+                duration_ms: r.get::<_, i64>(5)? as u64,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Tras renombrar archivos: actualiza sus rutas en la biblioteca, las listas y las notas de problemas,
+    /// para que no se pierdan ni haga falta volver a leer sus etiquetas.
+    pub fn apply_renames(&mut self, pairs: &[(String, String)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (old, new) in pairs {
+            for table in ["tracks", "playlist_items", "skipped", "writefail"] {
+                tx.execute(&format!("UPDATE OR IGNORE {table} SET path = ?2 WHERE path = ?1"), [old, new])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Anota que no se pudieron guardar etiquetas en este archivo (queda en la lista de problemas).
     pub fn mark_write_failure(&self, path: &Path, reason: &str) -> Result<()> {
         let mtime = fs::metadata(path)
@@ -1247,5 +1278,29 @@ mod tests {
         assert_eq!(mpeg_frame_len(&[0xFF, 0xFB, 0xF0, 0x00]), None); // tasa de bits inválida
         assert_eq!(mpeg_frame_len(&[0xFF, 0xE9, 0x90, 0x00]), None); // versión reservada
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renamed_files_keep_their_place_in_playlists() {
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.conn
+            .execute("INSERT INTO tracks (path,title,artist,album,duration_ms,mtime) VALUES ('/m/a.mp3','T','A','',1000,0)", [])
+            .unwrap();
+        let pl = lib.create_playlist("L").unwrap();
+        lib.add_to_playlist(pl, &["/m/a.mp3".to_string()]).unwrap();
+        lib.apply_renames(&[("/m/a.mp3".into(), "/m/A - T.mp3".into())]).unwrap();
+        let t = lib.search("", 10).unwrap();
+        assert_eq!(t[0].path, "/m/A - T.mp3");
+        assert_eq!(lib.playlists().unwrap()[0].count, 1); // sigue en la lista
+    }
+
+    #[test]
+    fn finds_tracks_by_path_ignoring_case() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.conn
+            .execute("INSERT INTO tracks (path,title,artist,album,duration_ms,mtime) VALUES ('D:\\Música\\A.mp3','T','A','',1000,0)", [])
+            .unwrap();
+        assert_eq!(lib.find_by_path("d:\\música\\a.MP3").unwrap().unwrap().title, "T");
+        assert!(lib.find_by_path("D:\\otra.mp3").unwrap().is_none());
     }
 }

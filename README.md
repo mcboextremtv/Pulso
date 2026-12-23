@@ -6,6 +6,11 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.9.3 (correcciones)
+- **Audio resistente a cambios de dispositivo:** si se desconecta el Bluetooth, falla el dispositivo, el sonido deja de avanzar o Windows cambia el dispositivo predeterminado, Pulso reabre el audio y continúa en el mismo segundo; si no hay dispositivo, reintenta cada 1,5 s. Todo queda en el registro.
+- **Abrir con Pulso:** reproduce el archivo que entrega Windows (esté o no en la biblioteca) y, con una ventana ya abierta, se lo pasa a ella.
+- El módulo de renombrado (`rename.rs`: plan, sufijos 002, escalonado seguro, registro y deshacer) ya está con sus pruebas; el botón llega en el 1.10.0.
+
 ## Entrega 1.9.2 (mejoras pequeñas)
 - **Buscar en la web con sitio a elegir** (letras): Google, Megalobiz, Genius, Musixmatch o Letras.com. La búsqueda se hace en Google limitada al sitio; la persona abre el resultado y pega la letra. Pulso no lee esas páginas.
 - **Diagnóstico preciso de MP3 con relleno:** mide la etiqueta y los bytes de relleno hasta el audio (Pulso tolera 1024). Ayuda → Solución de problemas trae el comando de ffmpeg que lo arregla. No se añade reparación dentro de Pulso (modificaría los archivos).

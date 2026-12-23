@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod help;
+mod instance;
 
 use pulso_core::{
     identify,
@@ -59,6 +60,8 @@ struct State {
     last_scan_detail: String,
     /// Hay una revisión de la biblioteca en marcha
     scanning: bool,
+    /// El aviso de la barra de estado actual viene del audio (para borrarlo cuando se recupere)
+    audio_error: bool,
     /// Canción que hay que volver a mostrar a la vista tras recargar la lista (p. ej. al reordenarse)
     focus_track: Option<i64>,
     renderer: String,
@@ -749,6 +752,35 @@ fn play_at(ui: &MainWindow, st: &Shared, player: &PlayerRef, idx: usize) {
             None => return,
         }
     };
+    play_track(ui, st, player, track, ui_row);
+}
+
+/// Reproduce un archivo que entrega Windows («Abrir con Pulso»): si está en la biblioteca se usa su
+/// ficha; si no, se leen sus etiquetas al momento (no se agrega a la biblioteca).
+fn open_external(weak: Weak<MainWindow>, st: Shared, player: PlayerRef, path: PathBuf) {
+    thread::spawn(move || {
+        let path_s = path.to_string_lossy().into_owned();
+        let track = Library::open(&paths::db_path())
+            .ok()
+            .and_then(|l| l.find_by_path(&path_s).ok().flatten())
+            .or_else(|| pulso_core::library::read_tags(&path).ok().map(|mut t| { t.id = -1; t }))
+            .unwrap_or_else(|| Track {
+                id: -1,
+                title: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                path: path_s.clone(),
+                artist: String::new(),
+                album: String::new(),
+                duration_ms: 0,
+            });
+        log::info(&format!("abrir con Pulso: {path_s}"));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.window().set_minimized(false);
+            play_track(&ui, &st, &player, track, None);
+        });
+    });
+}
+
+fn play_track(ui: &MainWindow, st: &Shared, player: &PlayerRef, track: Track, ui_row: Option<usize>) {
     player.play(&track.path);
     {
         let mut g = st.lock_safe();
@@ -1017,6 +1049,15 @@ fn main() {
         eprintln!("{msg}");
     }));
     log::info(&format!("Pulso {} iniciado", env!("CARGO_PKG_VERSION")));
+    // «Abrir con Pulso»: Windows entrega la ruta como argumento. Si ya hay una ventana abierta, se le pasa
+    // el archivo y esta copia termina; si no, esta copia lo reproducirá cuando esté lista.
+    let open_arg = instance::audio_arg(std::env::args_os().skip(1));
+    if let Some(p) = &open_arg {
+        if instance::send_to_running(std::slice::from_ref(p)) {
+            log::info(&format!("archivo enviado a la ventana de Pulso que ya estaba abierta: {}", p.display()));
+            return;
+        }
+    }
     let forced = std::env::var("PULSO_RENDERER").ok();
     let renderer = forced.clone().unwrap_or_else(|| "femtovg".into());
     let _ = slint::BackendSelector::new()
@@ -1882,6 +1923,10 @@ fn main() {
                 let mut g = st.lock_safe();
                 if let Some(e) = &s.error {
                     ui.set_status_text(e.clone().into());
+                    g.audio_error = true;
+                } else if g.audio_error {
+                    ui.set_status_text("".into()); // el audio se recuperó: se quita el aviso
+                    g.audio_error = false;
                 }
                 if s.underruns != g.last_underruns {
                     g.last_underruns = s.underruns;
@@ -1912,6 +1957,19 @@ fn main() {
             }
         }
     });
+
+    // Otras copias de Pulso («Abrir con Pulso» con una ventana ya abierta) envían aquí sus archivos.
+    {
+        let (w, st, p) = (ui.as_weak(), st.clone(), player.clone());
+        instance::listen(move |path| {
+            let (w2, st, p) = (w.clone(), st.clone(), p.clone());
+            let _ = w.upgrade_in_event_loop(move |_| open_external(w2, st, p, path));
+        });
+    }
+    if let Some(path) = open_arg {
+        let (w, st, p) = (ui.as_weak(), st.clone(), player.clone());
+        slint::Timer::single_shot(Duration::from_millis(300), move || open_external(w, st, p, path));
+    }
 
     // La biblioteca se carga cuando la ventana ya está a la vista: así el arranque no compite por el
     // disco y el procesador con la propia ventana (en equipos de 2 núcleos con disco duro se nota).
@@ -1970,6 +2028,7 @@ fn main() {
     apply_window_geometry(&ui, &cfg); // otra vez, ya con la ventana creada y su escala real
     phase_show_cell.store(show_timer.elapsed().as_millis() as u64, Ordering::SeqCst);
     ui.run().expect("error en la interfaz");
+    instance::cleanup();
     log::info("Pulso cerrado");
 }
 

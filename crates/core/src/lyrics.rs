@@ -117,6 +117,11 @@ pub fn sidecar_path(track: &Path) -> PathBuf {
     track.with_extension("lrc")
 }
 
+/// Ruta del archivo de letra sin sincronizar junto a la canción.
+pub fn plain_sidecar_path(track: &Path) -> PathBuf {
+    plain_path(track)
+}
+
 fn plain_path(track: &Path) -> PathBuf {
     let mut name = track.file_stem().map(|s| s.to_os_string()).unwrap_or_default();
     name.push(".lyrics.txt");

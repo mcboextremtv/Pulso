@@ -7,6 +7,7 @@ pub mod lyrics;
 pub mod musicbrainz;
 pub mod paths;
 pub mod player;
+pub mod rename;
 pub mod settings;
 pub mod sys;
 pub mod window;

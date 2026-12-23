@@ -17,3 +17,7 @@ Si aun así oyes cortes, sube el tamaño del búfer: **Pequeño, Normal, Grande 
 ## Prioridades
 
 La búsqueda de cambios en la biblioteca corre con prioridad algo menor de procesador (no la de disco, para que no se eternice en un disco duro ocupado), y el hilo que decodifica tiene prioridad algo mayor, para que la música tenga siempre preferencia.
+
+## Cambiar de dispositivo o desconectar el Bluetooth
+
+Si desconectas unos audífonos Bluetooth, o cambias el dispositivo de sonido de Windows, Pulso lo detecta y **vuelve a abrir el audio solo, siguiendo en el mismo punto de la canción**. Si no hay ningún dispositivo disponible, se queda en pausa con el aviso «Se perdió el dispositivo de audio; esperando uno nuevo…» y reanuda en cuanto aparezca uno. Cada incidente queda anotado en el registro de actividad.

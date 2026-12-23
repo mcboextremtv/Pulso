@@ -23,3 +23,7 @@ Pulso es un reproductor de música libre, rápido y liviano: sin publicidad, sin
 - El botón de **agrupar por artista** (junto al buscador) reúne las canciones bajo el nombre de cada artista.
 - El botón de **vista compacta** (junto al anterior) muestra cada canción en dos líneas: el título y, debajo, el artista, el álbum y la duración. Deja más espacio para la letra. Las etiquetas de columna siguen sirviendo para ordenar.
 - Arrastra los divisores entre los paneles y los bordes de las columnas para cambiar su tamaño. Pulso recuerda tus medidas, la posición de la ventana y si estaba maximizada.
+
+## Abrir un archivo con Pulso
+
+Con el botón derecho sobre una canción, «Abrir con» → Pulso la reproduce al instante, aunque no esté en tu biblioteca. Si Pulso ya estaba abierto, el archivo se reproduce en esa misma ventana y no se abre otra.

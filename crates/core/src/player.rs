@@ -281,19 +281,38 @@ fn buffer_size(frames: u32) -> BufferSize {
 struct Open {
     stream: OutputStream,
     frames: u32,
+    /// Lo pone en `true` el aviso de error del dispositivo (p. ej. se desconectó el Bluetooth).
+    broken: Arc<AtomicBool>,
+    /// Dispositivo predeterminado con el que se abrió.
+    device: Option<String>,
 }
 
 type Out = Option<Open>;
 
+/// Nombre del dispositivo de salida predeterminado de Windows en este momento.
+fn default_device_name() -> Option<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    rodio::cpal::default_host().default_output_device().and_then(|d| d.name().ok())
+}
+
 fn open_output(frames: u32) -> Result<Open, String> {
+    let broken = Arc::new(AtomicBool::new(false));
+    let flag = broken.clone();
+    let device = default_device_name();
     let builder = OutputStreamBuilder::from_default_device()
         .map_err(|e| format!("Sin dispositivo de audio: {}", crate::errors::es_audio(&e.to_string())))?
-        .with_buffer_size(buffer_size(frames));
+        .with_buffer_size(buffer_size(frames))
+        .with_error_callback(move |e| {
+            // Solo se anota la primera vez (el aviso puede repetirse muchas veces por segundo).
+            if !flag.swap(true, Relaxed) {
+                crate::log::error(&format!("audio: el dispositivo de salida falló: {e}"));
+            }
+        });
     let mut stream = builder
         .open_stream_or_fallback()
         .map_err(|e| format!("No se pudo abrir el audio: {}", crate::errors::es_audio(&e.to_string())))?;
     stream.log_on_drop(false);
-    Ok(Open { stream, frames })
+    Ok(Open { stream, frames, broken, device })
 }
 
 struct Started {
@@ -303,8 +322,15 @@ struct Started {
 }
 
 fn start(path: &Path, out: &mut Out, volume: f32, frames: u32) -> Result<Started, String> {
-    if out.as_ref().map(|o| o.frames) != Some(frames) {
-        *out = None; // cierra el dispositivo anterior antes de abrir con otro búfer
+    // Se vuelve a abrir el audio si cambió el búfer, si el dispositivo falló o si Windows cambió el
+    // dispositivo predeterminado (p. ej. se conectaron o desconectaron unos audífonos Bluetooth).
+    let default_now = default_device_name();
+    let stale = match out.as_ref() {
+        None => true,
+        Some(o) => o.frames != frames || o.broken.load(Relaxed) || (default_now.is_some() && o.device != default_now),
+    };
+    if stale {
+        *out = None; // cierra el dispositivo anterior antes de abrir el nuevo
         *out = Some(open_output(frames)?);
     }
     let file = File::open(path).map_err(|e| format!("No se pudo abrir el archivo: {e}"))?;
@@ -356,12 +382,49 @@ fn start(path: &Path, out: &mut Out, volume: f32, frames: u32) -> Result<Started
     Ok(Started { sink, duration: total, underruns })
 }
 
+/// Detecta que el sonido «se quedó pegado»: dice que reproduce, pero la posición no avanza.
+struct Stall {
+    pos: Duration,
+    since: std::time::Instant,
+}
+
+impl Stall {
+    fn new(now: std::time::Instant) -> Self {
+        Stall { pos: Duration::ZERO, since: now }
+    }
+    /// `playing`: debería estar sonando. Devuelve `true` si lleva más de `limit` sin avanzar.
+    fn check(&mut self, pos: Duration, playing: bool, now: std::time::Instant, limit: Duration) -> bool {
+        if !playing || pos != self.pos {
+            self.pos = pos;
+            self.since = now;
+            return false;
+        }
+        now.duration_since(self.since) > limit
+    }
+}
+
+/// Reproducción pendiente de reanudarse porque se perdió el dispositivo de audio.
+struct Resume {
+    path: PathBuf,
+    pos: Duration,
+    paused: bool,
+    next_try: std::time::Instant,
+    failure_logged: bool,
+}
+
+const LOST_MSG: &str = "Se perdió el dispositivo de audio; esperando uno nuevo…";
+
 fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
+    use std::time::Instant;
     let mut out: Out = None;
     let mut sink: Option<Sink> = None;
     let mut underruns: Option<Arc<AtomicU64>> = None;
     let mut volume = 1.0_f32;
     let mut frames = DEFAULT_BUFFER_FRAMES;
+    let mut cur_path: Option<PathBuf> = None;
+    let mut resume: Option<Resume> = None;
+    let mut stall = Stall::new(Instant::now());
+    let mut last_device_check = Instant::now();
 
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -369,12 +432,16 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             Ok(Cmd::Play(path)) => {
                 sink = None; // detiene la anterior
                 underruns = None;
+                resume = None;
+                cur_path = None;
                 let result = start(&path, &mut out, volume, frames);
                 let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
                 match result {
                     Ok(s) => {
                         sink = Some(s.sink);
                         underruns = Some(s.underruns);
+                        cur_path = Some(path);
+                        stall = Stall::new(Instant::now());
                         *g = Status {
                             state: PlayState::Playing,
                             duration: s.duration,
@@ -382,6 +449,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
                         };
                     }
                     Err(e) => {
+                        crate::log::error(&format!("audio: no se pudo reproducir {}: {e}", path.display()));
                         *g = Status {
                             error: Some(e),
                             ..Status::default()
@@ -390,15 +458,21 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
                 }
             }
             Ok(Cmd::Pause) => {
+                if let Some(r) = resume.as_mut() {
+                    r.paused = true;
+                }
                 if let Some(s) = &sink {
                     s.pause();
-                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.state == PlayState::Playing {
-                        g.state = PlayState::Paused;
-                    }
+                }
+                let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                if g.state == PlayState::Playing {
+                    g.state = PlayState::Paused;
                 }
             }
             Ok(Cmd::Resume) => {
+                if let Some(r) = resume.as_mut() {
+                    r.paused = false;
+                }
                 if let Some(s) = &sink {
                     s.play();
                     let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
@@ -410,6 +484,8 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             Ok(Cmd::Stop) => {
                 sink = None;
                 underruns = None;
+                resume = None;
+                cur_path = None;
                 *st.lock().unwrap_or_else(|e| e.into_inner()) = Status::default();
             }
             Ok(Cmd::SetBuffer(n)) => frames = n,
@@ -422,11 +498,15 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             Ok(Cmd::Seek(p)) => {
                 if let Some(s) = &sink {
                     let _ = s.try_seek(p);
+                } else if let Some(r) = resume.as_mut() {
+                    r.pos = p;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
 
+        // Estado y posición; ¿el sonido dejó de avanzar?
+        let mut lost: Option<&str> = None;
         if let Some(s) = &sink {
             let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
             g.position = s.get_pos();
@@ -436,7 +516,96 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
             if g.state == PlayState::Playing && s.empty() {
                 g.state = PlayState::Stopped;
                 g.finished = true;
+                cur_path = None;
+            } else if stall.check(g.position, g.state == PlayState::Playing, Instant::now(), Duration::from_millis(2500)) {
+                lost = Some("el sonido dejó de avanzar");
             }
         }
+        // ¿Falló el dispositivo (p. ej. se desconectó el Bluetooth) o cambió el predeterminado de Windows?
+        if lost.is_none() && sink.is_some() {
+            if out.as_ref().map(|o| o.broken.load(Relaxed)).unwrap_or(false) {
+                lost = Some("el dispositivo de salida falló");
+            } else if last_device_check.elapsed() > Duration::from_secs(2) {
+                last_device_check = Instant::now();
+                if let (Some(o), Some(now_name)) = (&out, default_device_name()) {
+                    if o.device.as_deref().is_some_and(|d| d != now_name) {
+                        lost = Some("cambió el dispositivo de salida predeterminado");
+                    }
+                }
+            }
+        }
+        if let (Some(why), Some(path)) = (lost, cur_path.clone()) {
+            let (pos, paused) = {
+                let g = st.lock().unwrap_or_else(|e| e.into_inner());
+                (g.position, g.state == PlayState::Paused)
+            };
+            crate::log::info(&format!("audio: {why}; se reabre el audio en el segundo {}", pos.as_secs()));
+            sink = None;
+            underruns = None;
+            out = None; // cierra el dispositivo anterior
+            resume = Some(Resume { path, pos, paused, next_try: Instant::now(), failure_logged: false });
+        }
+
+        // Reabrir el audio y seguir donde se quedó (si no hay dispositivo, se reintenta cada 1,5 s).
+        if let Some(mut r) = resume.take() {
+            if Instant::now() < r.next_try {
+                resume = Some(r);
+            } else {
+                match start(&r.path, &mut out, volume, frames) {
+                    Ok(s) => {
+                        let _ = s.sink.try_seek(r.pos);
+                        if r.paused {
+                            s.sink.pause();
+                        }
+                        let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                        *g = Status {
+                            state: if r.paused { PlayState::Paused } else { PlayState::Playing },
+                            duration: s.duration,
+                            position: r.pos,
+                            ..Status::default()
+                        };
+                        drop(g);
+                        sink = Some(s.sink);
+                        underruns = Some(s.underruns);
+                        cur_path = Some(r.path);
+                        stall = Stall::new(Instant::now());
+                        last_device_check = Instant::now();
+                        crate::log::info("audio: recuperado, la reproducción continúa");
+                    }
+                    Err(e) => {
+                        if !r.failure_logged {
+                            crate::log::error(&format!("audio: no se pudo reabrir el dispositivo: {e}"));
+                            r.failure_logged = true;
+                        }
+                        r.next_try = Instant::now() + Duration::from_millis(1500);
+                        let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                        g.state = PlayState::Paused;
+                        g.error = Some(LOST_MSG.to_string());
+                        drop(g);
+                        resume = Some(r);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_a_stalled_stream() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let secs = Duration::from_secs;
+        let mut stall = Stall::new(t0);
+        let limit = Duration::from_millis(2500);
+        assert!(!stall.check(secs(10), true, t0, limit)); // primera lectura
+        assert!(!stall.check(secs(10), true, t0 + secs(1), limit)); // sin avanzar, aún dentro del plazo
+        assert!(stall.check(secs(10), true, t0 + secs(3), limit)); // pegado: más de 2,5 s sin avanzar
+        assert!(!stall.check(secs(11), true, t0 + secs(4), limit)); // volvió a avanzar
+        assert!(!stall.check(secs(11), false, t0 + secs(30), limit)); // en pausa no cuenta
+        assert!(!stall.check(secs(11), true, t0 + secs(31), limit)); // al reanudar se reinicia el plazo
     }
 }
