@@ -525,7 +525,7 @@ fn audio_thread(rx: mpsc::Receiver<Cmd>, st: Arc<Mutex<Status>>) {
         if lost.is_none() && sink.is_some() {
             if out.as_ref().map(|o| o.broken.load(Relaxed)).unwrap_or(false) {
                 lost = Some("el dispositivo de salida falló");
-            } else if last_device_check.elapsed() > Duration::from_secs(2) {
+            } else if last_device_check.elapsed() > Duration::from_millis(500) {
                 last_device_check = Instant::now();
                 if let (Some(o), Some(now_name)) = (&out, default_device_name()) {
                     if o.device.as_deref().is_some_and(|d| d != now_name) {

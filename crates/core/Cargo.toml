@@ -1,6 +1,6 @@
 [package]
 name = "pulso-core"
-version = "1.9.3"
+version = "1.10.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Motor de audio, biblioteca y letras de Pulso (sin dependencias de interfaz)"

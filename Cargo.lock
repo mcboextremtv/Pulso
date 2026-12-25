@@ -3595,7 +3595,7 @@ dependencies = [
 
 [[package]]
 name = "pulso"
-version = "1.9.3"
+version = "1.10.0"
 dependencies = [
  "pulso-core",
  "rfd",
@@ -3606,7 +3606,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-core"
-version = "1.9.3"
+version = "1.10.0"
 dependencies = [
  "lofty",
  "rodio",

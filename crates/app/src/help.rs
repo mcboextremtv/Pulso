@@ -20,6 +20,7 @@ pub const PAGES: &[&str] = &[
     include_str!("../../../docs/ayuda/03-listas-de-reproduccion.md"),
     include_str!("../../../docs/ayuda/04-letras.md"),
     include_str!("../../../docs/ayuda/05-etiquetas-e-identificacion.md"),
+    include_str!("../../../docs/ayuda/05b-renombrar-archivos.md"),
     include_str!("../../../docs/ayuda/06-reproduccion-y-audio.md"),
     include_str!("../../../docs/ayuda/07-solucion-de-problemas.md"),
     include_str!("../../../docs/ayuda/08-creditos-y-licencias.md"),
@@ -131,7 +132,7 @@ mod tests {
 
     #[test]
     fn every_page_has_a_title_and_content() {
-        assert_eq!(PAGES.len(), 8);
+        assert_eq!(PAGES.len(), 9);
         for p in PAGES {
             let t = title_of(p);
             assert!(t != "Ayuda" && !t.is_empty(), "página sin título");

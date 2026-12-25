@@ -6,6 +6,10 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.10.0
+- **Renombrar archivos de la carpeta abierta:** botón junto al engranaje (se activa en Ajustes → Renombrar archivos). Formato «Artista - Título.ext»; vista previa antes de aplicar; repetidos con «002», «003»…; nunca sobrescribe; renombra también la letra guardada; actualiza biblioteca y listas; registro `renombrados.txt` y «Deshacer el último lote». Solo archivos de esa carpeta (no subcarpetas); omite los que no tienen artista o título útiles y la canción que suena.
+- **Audio:** el cambio del dispositivo predeterminado se detecta cada 0,5 s (antes 2 s), para acortar el silencio al conectar o desconectar audífonos.
+
 ## Entrega 1.9.3 (correcciones)
 - **Audio resistente a cambios de dispositivo:** si se desconecta el Bluetooth, falla el dispositivo, el sonido deja de avanzar o Windows cambia el dispositivo predeterminado, Pulso reabre el audio y continúa en el mismo segundo; si no hay dispositivo, reintenta cada 1,5 s. Todo queda en el registro.
 - **Abrir con Pulso:** reproduce el archivo que entrega Windows (esté o no en la biblioteca) y, con una ventana ya abierta, se lo pasa a ella.

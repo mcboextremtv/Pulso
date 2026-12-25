@@ -60,6 +60,8 @@ struct State {
     last_scan_detail: String,
     /// Hay una revisión de la biblioteca en marcha
     scanning: bool,
+    /// Plan de renombrado que se está mostrando en el diálogo
+    rename_plan: Option<pulso_core::rename::RenamePlan>,
     /// El aviso de la barra de estado actual viene del audio (para borrarlo cuando se recupere)
     audio_error: bool,
     /// Canción que hay que volver a mostrar a la vista tras recargar la lista (p. ej. al reordenarse)
@@ -169,6 +171,7 @@ fn save_settings(ui: &MainWindow) {
     s.shuffle = ui.get_shuffle();
     s.compact_view = ui.get_compact();
     s.web_site = ui.get_web_site().max(0) as u8;
+    s.show_rename_button = ui.get_show_rename();
     s.repeat = ui.get_repeat().clamp(0, 2) as u8;
     if let Some(r) = current_window_rect(ui) {
         (s.win_x, s.win_y, s.win_w, s.win_h) = (r.x, r.y, r.w, r.h);
@@ -466,6 +469,74 @@ fn write_problem_list() {
     if let Err(e) = std::fs::write(&path, t) {
         log::error(&format!("no se pudo escribir la lista de archivos con problemas: {e}"));
     }
+}
+
+fn file_name_of(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Texto del botón «deshacer» del diálogo de renombrado (vacío si no hay nada que deshacer).
+fn undo_label() -> String {
+    match pulso_core::rename::last_batch() {
+        Some(b) => format!("Deshacer el último lote ({} archivos)", b.pairs.len()),
+        None => String::new(),
+    }
+}
+
+/// Resumen, en castellano, de lo que haría un plan de renombrado.
+fn rename_summary(plan: &pulso_core::rename::RenamePlan) -> String {
+    let n = plan.items.len();
+    let suffixed = plan.items.iter().filter(|i| i.suffixed).count();
+    let mut s = if n == 0 {
+        "No hay archivos que renombrar en esta carpeta.".to_string()
+    } else {
+        format!("Se renombrarán {n} archivo(s) como «Artista - Título».")
+    };
+    if suffixed > 0 {
+        s.push_str(&format!(
+            " {suffixed} llevan «002», «003»… porque ese nombre ya estaba en uso (en naranja): si de verdad son distintos (en vivo, instrumental…) déjalos así; si son repetidos, puedes borrar uno."
+        ));
+    }
+    if plan.unchanged > 0 {
+        s.push_str(&format!(" {} ya tienen el nombre correcto.", plan.unchanged));
+    }
+    if !plan.skipped.is_empty() {
+        let mut reasons: Vec<(String, usize)> = Vec::new();
+        for (_, why) in &plan.skipped {
+            match reasons.iter_mut().find(|(r, _)| r == why) {
+                Some(x) => x.1 += 1,
+                None => reasons.push((why.clone(), 1)),
+            }
+        }
+        let list = reasons.iter().map(|(r, c)| format!("{r} ({c})")).collect::<Vec<_>>().join("; ");
+        s.push_str(&format!(" No se tocan: {list}."));
+    }
+    s.push_str(" Solo se renombran los archivos de esta carpeta, no los de sus subcarpetas.");
+    s
+}
+
+/// Aplica un renombrado: archivos, biblioteca y listas, y registro. Devuelve (hechos, con error, primer error).
+fn run_renames(pairs: &[(PathBuf, PathBuf)], dir: &Path, log_batch: bool) -> (usize, usize, String) {
+    let res = pulso_core::rename::apply(pairs);
+    let moved: Vec<(String, String)> = res
+        .done
+        .iter()
+        .map(|(a, b)| (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()))
+        .collect();
+    if let Err(e) = Library::open(&paths::db_path()).and_then(|mut l| l.apply_renames(&moved)) {
+        log::error(&format!("renombrado: no se pudo actualizar la biblioteca: {e}"));
+    }
+    if log_batch && !res.done.is_empty() {
+        if let Err(e) = pulso_core::rename::log_batch(dir, &res.done) {
+            log::error(&format!("renombrado: no se pudo anotar el lote: {e}"));
+        }
+    }
+    for (p, why) in &res.failed {
+        log::error(&format!("renombrado: {}: {why}", p.display()));
+    }
+    log::info(&format!("renombrado en {}: {} hechos, {} con error", dir.display(), res.done.len(), res.failed.len()));
+    let first = res.failed.first().map(|(p, why)| format!("{}: {why}", file_name_of(p))).unwrap_or_default();
+    (res.done.len(), res.failed.len(), first)
 }
 
 fn secs(ms: u64) -> String {
@@ -1104,6 +1175,7 @@ fn main() {
     ui.set_repeat(cfg.repeat as i32);
     ui.set_compact(cfg.compact_view);
     ui.set_web_site(cfg.web_site as i32);
+    ui.set_show_rename(cfg.show_rename_button);
     let st: Shared = Arc::new(Mutex::new(State {
         shuffle: cfg.shuffle,
         repeat: cfg.repeat,
@@ -1383,6 +1455,7 @@ fn main() {
                     ui.set_repeat(cfg.repeat as i32);
                     ui.set_compact(cfg.compact_view);
                     ui.set_web_site(cfg.web_site as i32);
+                    ui.set_show_rename(cfg.show_rename_button);
                     p.set_buffer(cfg.audio_buffer);
                     {
                         let mut g = st.lock_safe();
@@ -1434,7 +1507,7 @@ fn main() {
             let Some(ui) = w.upgrade() else { return };
             st.lock_safe().confirm = ConfirmKind::ResetSettings;
             ui.set_confirm_text(
-                "¿Restablecer los ajustes? Los tamaños de paneles y columnas, el orden, la vista compacta, el búfer de audio, aleatorio y repetir, y la posición de la ventana vuelven a sus valores iniciales. Tu biblioteca, tus listas, tus letras y tu clave de AcoustID no se tocan."
+                "¿Restablecer los ajustes? Los tamaños de paneles y columnas, el orden, la vista compacta, el botón de renombrar, el búfer de audio, aleatorio y repetir, y la posición de la ventana vuelven a sus valores iniciales. Tu biblioteca, tus listas, tus letras y tu clave de AcoustID no se tocan."
                     .into(),
             );
             ui.set_confirm_button("Restablecer".into());
@@ -1590,6 +1663,123 @@ fn main() {
     ui.on_rescan_all({
         let (w, st) = (ui.as_weak(), st.clone());
         move || rescan_all(w.clone(), st.clone(), true)
+    });
+    ui.on_toggle_show_rename({
+        let w = ui.as_weak();
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            ui.set_show_rename(!ui.get_show_rename());
+            save_settings(&ui);
+        }
+    });
+    ui.on_open_rename({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let (folder, playing) = {
+                let g = st.lock_safe();
+                (g.folder.clone(), g.current.as_ref().map(|t| t.path.clone()))
+            };
+            if ui.get_sidebar_mode() != "folders" || folder.is_empty() {
+                return;
+            }
+            st.lock_safe().rename_plan = None;
+            ui.set_rename_folder(folder.clone().into());
+            ui.set_rename_rows(model(vec![]));
+            ui.set_rename_status("".into());
+            ui.set_rename_summary("Revisando la carpeta…".into());
+            ui.set_rename_done(false);
+            ui.set_rename_busy(true);
+            ui.set_rename_undo_label(undo_label().into());
+            ui.set_rename_open(true);
+            let (weak, st2) = (w.clone(), st.clone());
+            thread::spawn(move || {
+                let prefix = format!("{folder}{}", std::path::MAIN_SEPARATOR);
+                let tracks = Library::open(&paths::db_path())
+                    .and_then(|l| l.search_in("", &prefix, 1_000_000))
+                    .unwrap_or_default();
+                let plan = pulso_core::rename::plan_folder(Path::new(&folder), &tracks, playing.as_deref());
+                let summary = rename_summary(&plan);
+                let rows: Vec<RenameRow> = plan
+                    .items
+                    .iter()
+                    .map(|i| RenameRow {
+                        from: file_name_of(&i.from).into(),
+                        to: file_name_of(&i.to).into(),
+                        suffixed: i.suffixed,
+                    })
+                    .collect();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    st2.lock_safe().rename_plan = Some(plan);
+                    ui.set_rename_summary(summary.into());
+                    ui.set_rename_rows(model(rows));
+                    ui.set_rename_busy(false);
+                });
+            });
+        }
+    });
+    ui.on_rename_apply({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(plan) = st.lock_safe().rename_plan.take() else { return };
+            if plan.items.is_empty() {
+                return;
+            }
+            ui.set_rename_busy(true);
+            ui.set_rename_status("Renombrando…".into());
+            let (weak, st2) = (w.clone(), st.clone());
+            thread::spawn(move || {
+                let pairs: Vec<(PathBuf, PathBuf)> = plan.items.iter().map(|i| (i.from.clone(), i.to.clone())).collect();
+                let (done, failed, first) = run_renames(&pairs, &plan.dir, true);
+                let mut msg = format!("Listo: {done} archivo(s) renombrados.");
+                if failed > 0 {
+                    msg.push_str(&format!(" {failed} no se pudieron renombrar (ver el registro). Por ejemplo, {first}."));
+                }
+                let (weak2, st3) = (weak.clone(), st2.clone());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_rename_rows(model(vec![]));
+                    ui.set_rename_summary("".into());
+                    ui.set_rename_status(msg.into());
+                    ui.set_rename_undo_label(undo_label().into());
+                    ui.set_rename_done(true);
+                    ui.set_rename_busy(false);
+                });
+                refresh_all(weak2, st3);
+            });
+        }
+    });
+    ui.on_rename_undo({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(batch) = pulso_core::rename::last_batch() else { return };
+            ui.set_rename_busy(true);
+            ui.set_rename_rows(model(vec![]));
+            ui.set_rename_summary("".into());
+            ui.set_rename_status("Deshaciendo…".into());
+            let (weak, st2) = (w.clone(), st.clone());
+            thread::spawn(move || {
+                let pairs: Vec<(PathBuf, PathBuf)> = batch.pairs.iter().map(|(old, new)| (new.clone(), old.clone())).collect();
+                let dir = batch.pairs.first().and_then(|(old, _)| old.parent().map(|p| p.to_path_buf())).unwrap_or_default();
+                let (done, failed, first) = run_renames(&pairs, &dir, false);
+                if failed == 0 {
+                    let _ = pulso_core::rename::mark_undone(&batch.id);
+                }
+                let mut msg = format!("Deshecho: {done} archivo(s) recuperaron su nombre anterior.");
+                if failed > 0 {
+                    msg.push_str(&format!(" {failed} no se pudieron devolver (ver el registro). Por ejemplo, {first}."));
+                }
+                let (weak2, st3) = (weak.clone(), st2.clone());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_rename_status(msg.into());
+                    ui.set_rename_undo_label(undo_label().into());
+                    ui.set_rename_done(true);
+                    ui.set_rename_busy(false);
+                });
+                refresh_all(weak2, st3);
+            });
+        }
     });
     ui.on_toggle_auto_scan({
         let w = ui.as_weak();
