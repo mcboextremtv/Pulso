@@ -13,6 +13,7 @@ Las versiones anteriores a la 1.8.0 mostraban 0.x.0, que correspondía a las ent
 
 ## Historial
 
+- **1.12.0**: el árbol de carpetas empieza **contraído** y tiene flechas para expandir y contraer cada carpeta con subcarpetas; Pulso recuerda la última carpeta abierta y al iniciar despliega solo la rama que lleva hasta ella.
 - **1.11.0**: «Buscar por nombre» se bloquea con una cuenta regresiva cuando MusicBrainz responde que está saturado (espera lo que piden más 2 s, sin reintentos que alarguen el bloqueo; la cuenta sigue aunque se cierre el editor o se cambie de canción); botón «Mostrar en la carpeta» en el editor de etiquetas.
 - **1.10.1** (correcciones): el mensaje «este formato no admite ese tipo de etiqueta» ahora dice qué formato real tiene el archivo y qué extensión le corresponde (un M4A guardado como «.mp3», por ejemplo); en el renombrado se corrigen los plurales del resumen y se quita el guion sobrante de títulos que terminan en «?» o similares.
 - **1.10.0**: botón para **renombrar los archivos de la carpeta abierta** como «Artista - Título» (oculto por defecto; se activa en Ajustes), con vista previa, sufijos «002», «003»… para los repetidos, sin sobrescribir nunca, con su letra y sus listas actualizadas, y con registro (`renombrados.txt`) y opción de deshacer el último lote. El detector de cambio de dispositivo de audio comprueba cada medio segundo (antes cada 2 s).

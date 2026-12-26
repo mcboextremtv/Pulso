@@ -60,6 +60,10 @@ struct State {
     last_scan_detail: String,
     /// Hay una revisión de la biblioteca en marcha
     scanning: bool,
+    /// Árbol de carpetas completo (en orden de profundidad) y cuáles están desplegadas
+    folder_nodes: Vec<pulso_core::library::FolderNode>,
+    expanded: std::collections::HashSet<String>,
+    tree_inited: bool,
     /// Plan de renombrado que se está mostrando en el diálogo
     rename_plan: Option<pulso_core::rename::RenamePlan>,
     /// El aviso de la barra de estado actual viene del audio (para borrarlo cuando se recupere)
@@ -172,6 +176,7 @@ fn save_settings(ui: &MainWindow) {
     s.compact_view = ui.get_compact();
     s.web_site = ui.get_web_site().max(0) as u8;
     s.show_rename_button = ui.get_show_rename();
+    s.last_folder = ui.get_selected_folder().to_string();
     s.repeat = ui.get_repeat().clamp(0, 2) as u8;
     if let Some(r) = current_window_rect(ui) {
         (s.win_x, s.win_y, s.win_w, s.win_h) = (r.x, r.y, r.w, r.h);
@@ -383,35 +388,105 @@ fn say(ui: Weak<MainWindow>, msg: String) {
 }
 
 /// Reconstruye el árbol de carpetas del panel izquierdo.
-fn refresh_folders(ui: Weak<MainWindow>) {
+/// Carpetas que hay que desplegar para que `selected` sea visible (todas las que la contienen).
+fn ancestor_paths(selected: &str, nodes: &[pulso_core::library::FolderNode]) -> std::collections::HashSet<String> {
+    nodes
+        .iter()
+        .filter(|n| selected.starts_with(&format!("{}{}", n.path, std::path::MAIN_SEPARATOR)))
+        .map(|n| n.path.clone())
+        .collect()
+}
+
+/// Filas visibles del árbol: (posición en `nodes`, tiene subcarpetas, está desplegada).
+/// Una carpeta contraída oculta todo lo que cuelga de ella.
+fn visible_folder_rows(
+    nodes: &[pulso_core::library::FolderNode],
+    expanded: &std::collections::HashSet<String>,
+) -> Vec<(usize, bool, bool)> {
+    let mut out = Vec::new();
+    let mut hide_below: Option<usize> = None;
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(d) = hide_below {
+            if n.depth > d {
+                continue;
+            }
+            hide_below = None;
+        }
+        let has_children = nodes.get(i + 1).is_some_and(|m| m.depth > n.depth);
+        let open = has_children && expanded.contains(&n.path);
+        out.push((i, has_children, open));
+        if has_children && !open {
+            hide_below = Some(n.depth);
+        }
+    }
+    out
+}
+
+/// Vuelve a dibujar el árbol de carpetas con lo que está desplegado (sin consultar la base de datos).
+fn apply_folder_rows(ui: &MainWindow, st: &Shared) {
+    let (items, total) = {
+        let g = st.lock_safe();
+        let mut items = vec![FolderItem {
+            path: "".into(),
+            name: "Todas las canciones".into(),
+            depth: 0,
+            count: ui.get_library_count(),
+            has_children: false,
+            expanded: false,
+        }];
+        for (i, has_children, expanded) in visible_folder_rows(&g.folder_nodes, &g.expanded) {
+            let n = &g.folder_nodes[i];
+            items.push(FolderItem {
+                path: n.path.clone().into(),
+                name: n.name.clone().into(),
+                depth: n.depth as i32,
+                count: n.count as i32,
+                has_children,
+                expanded,
+            });
+        }
+        (items, ui.get_library_count())
+    };
+    let _ = total;
+    ui.set_folders(model(items));
+    let sel = ui.get_selected_folder().to_string();
+    if let Some(i) = ui.get_folders().iter().position(|f| f.path.as_str() == sel) {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_ensure_folder_visible(i as i32);
+            }
+        });
+    }
+}
+
+fn refresh_folders(ui: Weak<MainWindow>, st: Shared) {
     thread::spawn(move || {
         let (total, nodes) = Library::open(&paths::db_path())
             .and_then(|lib| Ok((lib.count()?, lib.folder_tree()?)))
             .unwrap_or((0, vec![]));
         let _ = ui.upgrade_in_event_loop(move |ui| {
             ui.set_library_count(total as i32);
-            let mut items = vec![FolderItem {
-                path: "".into(),
-                name: "Todas las canciones".into(),
-                depth: 0,
-                count: total as i32,
-            }];
-            items.extend(nodes.into_iter().map(|n| FolderItem {
-                path: n.path.into(),
-                name: n.name.into(),
-                depth: n.depth as i32,
-                count: n.count as i32,
-            }));
-            ui.set_folders(model(items));
-            let sel = ui.get_selected_folder().to_string();
-            if let Some(i) = ui.get_folders().iter().position(|f| f.path.as_str() == sel) {
-                let weak = ui.as_weak();
-                slint::Timer::single_shot(Duration::from_millis(80), move || {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.invoke_ensure_folder_visible(i as i32);
+            let reset_selection = {
+                let mut g = st.lock_safe();
+                // Al iniciar: todo contraído salvo la rama que lleva a la última carpeta abierta.
+                // Si esa carpeta ya no existe, se vuelve a «Todas las canciones».
+                let mut reset = false;
+                if !g.tree_inited {
+                    g.tree_inited = true;
+                    if !g.folder.is_empty() && !nodes.iter().any(|n| n.path == g.folder) {
+                        g.folder.clear();
+                        reset = true;
                     }
-                });
+                    g.expanded = ancestor_paths(&g.folder, &nodes);
+                }
+                g.folder_nodes = nodes;
+                reset
+            };
+            if reset_selection {
+                ui.set_selected_folder("".into());
             }
+            apply_folder_rows(&ui, &st);
         });
     });
 }
@@ -432,7 +507,7 @@ fn refresh_roots(ui: Weak<MainWindow>) {
 
 /// Recarga todo lo que depende de lo que hay en la biblioteca.
 fn refresh_all(ui: Weak<MainWindow>, st: Shared) {
-    refresh_folders(ui.clone());
+    refresh_folders(ui.clone(), st.clone());
     refresh_playlists(ui.clone());
     refresh_roots(ui.clone());
     refresh_view(ui, st);
@@ -1192,10 +1267,12 @@ fn main() {
     ui.set_compact(cfg.compact_view);
     ui.set_web_site(cfg.web_site as i32);
     ui.set_show_rename(cfg.show_rename_button);
+    ui.set_selected_folder(cfg.last_folder.clone().into());
     let st: Shared = Arc::new(Mutex::new(State {
         shuffle: cfg.shuffle,
         repeat: cfg.repeat,
         mode: cfg.sidebar_mode.clone(),
+        folder: cfg.last_folder.clone(),
         playlist: -1,
         last_lyric: -2,
         sort_col: cfg.sort_col.clone(),
@@ -1219,13 +1296,41 @@ fn main() {
             refresh_view(w.clone(), st.clone());
         }
     });
+    ui.on_toggle_folder({
+        let (w, st) = (ui.as_weak(), st.clone());
+        move |path| {
+            let Some(ui) = w.upgrade() else { return };
+            let p = path.to_string();
+            let moved_selection = {
+                let mut g = st.lock_safe();
+                if !g.expanded.remove(&p) {
+                    g.expanded.insert(p.clone());
+                }
+                // Si se contrae una carpeta que contiene la seleccionada, la seleccionada pasa a ser ella
+                // (como en el Explorador de Windows).
+                let hides_selection = !g.expanded.contains(&p)
+                    && g.folder.starts_with(&format!("{p}{}", std::path::MAIN_SEPARATOR));
+                if hides_selection {
+                    g.folder = p.clone();
+                }
+                hides_selection
+            };
+            if moved_selection {
+                ui.set_selected_folder(path.clone());
+                save_settings(&ui);
+                refresh_view(w.clone(), st.clone());
+            }
+            apply_folder_rows(&ui, &st);
+        }
+    });
     ui.on_folder_selected({
         let (w, st) = (ui.as_weak(), st.clone());
         move |path| {
+            st.lock_safe().folder = path.to_string();
             if let Some(ui) = w.upgrade() {
                 ui.set_selected_folder(path.clone());
+                save_settings(&ui); // se recuerda la última carpeta abierta
             }
-            st.lock_safe().folder = path.to_string();
             refresh_view(w.clone(), st.clone());
         }
     });
@@ -1466,6 +1571,7 @@ fn main() {
                     ui.set_group_artist(cfg.group_artist);
                     ui.set_audio_buffer(cfg.audio_buffer as i32);
                     ui.set_sidebar_mode(cfg.sidebar_mode.clone().into());
+                    ui.invoke_folder_selected("".into());
                     ui.set_auto_scan(cfg.auto_scan);
                     ui.set_shuffle(cfg.shuffle);
                     ui.set_repeat(cfg.repeat as i32);
@@ -2195,7 +2301,7 @@ fn main() {
     {
         let (weak, st, auto_scan) = (ui.as_weak(), st.clone(), cfg.auto_scan);
         slint::Timer::single_shot(Duration::from_millis(40), move || {
-            refresh_folders(weak.clone());
+            refresh_folders(weak.clone(), st.clone());
             refresh_playlists(weak.clone());
             refresh_roots(weak.clone());
             refresh_view(weak.clone(), st.clone());
@@ -2361,5 +2467,36 @@ mod tests {
         // Agrupado por artista: el artista ya está en el encabezado del grupo.
         let (items, _) = build_rows(&many, true);
         assert_eq!(items[1].detail.as_str(), "21  ·  3:49");
+    }
+
+    #[test]
+    fn folder_tree_starts_collapsed_and_opens_only_the_remembered_branch() {
+        use pulso_core::library::FolderNode;
+        use std::collections::HashSet;
+        let p = |x: &str| {
+            x.split('/')
+                .filter(|s| !s.is_empty())
+                .fold(std::path::PathBuf::from(std::path::MAIN_SEPARATOR_STR), |a, s| a.join(s))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let n = |path: &str, depth: usize| FolderNode { path: p(path), name: path.rsplit('/').next().unwrap().into(), depth, count: 1 };
+        // A (A1, A2 (x)), B
+        let nodes = vec![n("/m/A", 0), n("/m/A/A1", 1), n("/m/A/A2", 1), n("/m/A/A2/x", 2), n("/m/B", 0)];
+        let idx = |e: &HashSet<String>| visible_folder_rows(&nodes, e).iter().map(|r| r.0).collect::<Vec<_>>();
+        // Todo contraído: solo el primer nivel; A tiene subcarpetas, B no.
+        let none = HashSet::new();
+        assert_eq!(idx(&none), vec![0, 4]);
+        let rows = visible_folder_rows(&nodes, &none);
+        assert_eq!((rows[0].1, rows[0].2, rows[1].1), (true, false, false));
+        // La última carpeta abierta era A/A2/x: solo se despliega la rama que lleva hasta ella.
+        let open = ancestor_paths(&p("/m/A/A2/x"), &nodes);
+        assert_eq!(open, [p("/m/A"), p("/m/A/A2")].into_iter().collect::<HashSet<_>>());
+        assert_eq!(idx(&open), vec![0, 1, 2, 3, 4]);
+        // Si era A/A1, se abre A pero A2 sigue contraída (su hija x queda oculta).
+        let open = ancestor_paths(&p("/m/A/A1"), &nodes);
+        assert_eq!(idx(&open), vec![0, 1, 2, 4]);
+        // Una carpeta cuyo nombre empieza igual no cuenta como contenedora («/m/A» no contiene «/m/AB»).
+        assert!(ancestor_paths(&p("/m/AB"), &nodes).is_empty());
     }
 }

@@ -6,6 +6,9 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.12.0
+- **Árbol de carpetas como un explorador:** contraído al iniciar, con flecha para expandir o contraer cada carpeta con subcarpetas (clic en la flecha) y selección con clic en el nombre. Se recuerda la última carpeta abierta y solo se despliega su rama al iniciar (si ya no existe, vuelve a «Todas las canciones»). Al contraer una carpeta que contiene la seleccionada, la selección pasa a ella.
+
 ## Entrega 1.11.0
 - **MusicBrainz:** al responder «saturado», el botón «Buscar por nombre» se bloquea con una cuenta regresiva (lo que MusicBrainz pida o 15 s, más 2 s de margen; se duplica si vuelve a rechazar, hasta 2 min). Ya no hay reintentos automáticos: MusicBrainz rechaza todo mientras se supera su límite, y reintentar lo alarga. La cuenta es global: sigue aunque se cierre el editor o se cambie de canción.
 - **Editor de etiquetas:** botón «Mostrar en la carpeta» (abre el Explorador con el archivo seleccionado).

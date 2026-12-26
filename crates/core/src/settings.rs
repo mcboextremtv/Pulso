@@ -26,6 +26,8 @@ pub struct Settings {
     pub web_site: u8,
     /// Muestra en la barra inferior el botón de renombrar archivos
     pub show_rename_button: bool,
+    /// Última carpeta abierta en el árbol (vacío = «Todas las canciones»)
+    pub last_folder: String,
     /// 0 = no repetir, 1 = repetir todo, 2 = repetir una
     pub repeat: u8,
     /// Última posición y tamaño de la ventana (píxeles físicos); `win_w` = 0 → no hay datos
@@ -54,6 +56,7 @@ impl Default for Settings {
             compact_view: false,
             web_site: 0,
             show_rename_button: false,
+            last_folder: String::new(),
             repeat: 0,
             win_x: 0,
             win_y: 0,
@@ -89,6 +92,7 @@ impl Settings {
                 "shuffle" => s.shuffle = v == "true",
                 "compact_view" => s.compact_view = v == "true",
                 "show_rename_button" => s.show_rename_button = v == "true",
+                "last_folder" => s.last_folder = v.to_string(),
                 "web_site" => s.web_site = v.parse().ok().filter(|n| (*n as usize) < crate::lyrics::WEB_SITES.len()).unwrap_or(0),
                 "repeat" => s.repeat = v.parse().ok().filter(|n| *n <= 2).unwrap_or(0),
                 "win_x" => s.win_x = v.parse::<i32>().unwrap_or(0).clamp(-32000, 32000),
@@ -127,6 +131,7 @@ impl Settings {
         add("shuffle", self.shuffle.to_string());
         add("compact_view", self.compact_view.to_string());
         add("show_rename_button", self.show_rename_button.to_string());
+        add("last_folder", self.last_folder.clone());
         add("web_site", self.web_site.to_string());
         add("repeat", self.repeat.to_string());
         add("win_x", self.win_x.to_string());
@@ -180,6 +185,7 @@ mod tests {
             compact_view: true,
             web_site: 3,
             show_rename_button: true,
+            last_folder: "/música/Baladas = y más".into(),
             repeat: 2,
             win_x: -1500,
             win_y: 60,

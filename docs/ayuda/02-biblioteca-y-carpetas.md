@@ -22,3 +22,8 @@ Si un archivo no se puede leer (está dañado, está incompleto o en realidad no
 ## El árbol de carpetas
 
 La pestaña **Carpetas** muestra el árbol real de tu disco con el número de canciones de cada carpeta (incluidas las de sus subcarpetas). Elegir una carpeta filtra la lista; **Todas las canciones** quita el filtro.
+
+
+## El árbol de carpetas
+
+Al abrir Pulso, el árbol aparece **contraído**: solo el primer nivel. Las carpetas con subcarpetas llevan una **flecha**: pulsa la flecha para expandir o contraer, y pulsa el nombre para ver sus canciones. Pulso recuerda la **última carpeta que tenías abierta** y, al iniciar, despliega solo la rama que lleva hasta ella. Si contraes una carpeta que contiene la que estás viendo, la selección pasa a esa carpeta, como en el Explorador de Windows.

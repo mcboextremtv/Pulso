@@ -3,7 +3,7 @@ import { ListView, ScrollView, LineEdit, TextEdit, ComboBox } from "std-widgets.
 export struct RenameRow { from: string, to: string, suffixed: bool }
 export struct TrackItem { id: int, index: int, header: bool, title: string, artist: string, album: string, duration: string, detail: string }
 export struct LyricLine { text: string, current: bool }
-export struct FolderItem { path: string, name: string, depth: int, count: int }
+export struct FolderItem { path: string, name: string, depth: int, count: int, has-children: bool, expanded: bool }
 export struct PlaylistItem { id: int, name: string, count: int }
 export struct RootItem { path: string, ok: bool }
 export struct CandidateItem { line1: string, line2: string }
@@ -314,6 +314,7 @@ export component MainWindow inherits Window {
     callback header-clicked(string);
     callback toggle-group();
     callback toggle-compact();
+    callback toggle-folder(string);
     callback reveal-tag-file();
     callback toggle-show-rename();
     callback open-rename();
@@ -431,13 +432,36 @@ export component MainWindow inherits Window {
                             border-radius: 6px;
                             background: f.path == root.selected-folder ? #22304a : (fta.has-hover ? #ffffff0d : transparent);
                             HorizontalLayout {
-                                padding-left: 10px + f.depth * 14px;
+                                padding-left: 4px + f.depth * 14px;
                                 padding-right: 8px;
-                                spacing: 6px;
+                                spacing: 4px;
+                                // Flecha de expandir / contraer (solo si la carpeta tiene subcarpetas)
+                                Rectangle {
+                                    width: 18px;
+                                    if f.has-children: Path {
+                                        x: (parent.width - 10px) / 2;
+                                        y: (parent.height - 10px) / 2;
+                                        width: 10px;
+                                        height: 10px;
+                                        viewbox-width: 10;
+                                        viewbox-height: 10;
+                                        commands: f.expanded ? "M 1 3 L 5 7 L 9 3" : "M 3 1 L 7 5 L 3 9";
+                                        stroke: #9aa0a6;
+                                        stroke-width: 1.5px;
+                                        stroke-line-cap: round;
+                                        stroke-line-join: round;
+                                    }
+                                }
                                 Text { text: f.name; color: f.path == root.selected-folder ? #ffffff : #c4c7cc; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                                 Text { text: "\{f.count}"; color: #6b7280; font-size: 11px; vertical-alignment: center; }
                             }
                             fta := TouchArea { clicked => { root.folder-selected(f.path); } }
+                            if f.has-children: TouchArea {
+                                x: 4px + f.depth * 14px;
+                                width: 22px;
+                                height: 32px;
+                                clicked => { root.toggle-folder(f.path); }
+                            }
                         }
                     }
                     playlist-list := ListView {
