@@ -19,6 +19,14 @@ Para volver a los ajustes iniciales usa **Ajustes → Restablecer ajustes**: pid
 
 Mira **archivos-con-problemas.txt** en la carpeta de datos. El motivo es el mensaje de la biblioteca de etiquetas y a veces no es exacto, pero la ruta sí lo es. Pulso añade una pista cuando el contenido no corresponde a la extensión (por ejemplo, «el contenido parece ser M4A pero la extensión es .mp3»). Los casos más comunes son archivos con la extensión equivocada, con etiquetas dañadas (suele arreglarse quitándoselas con otro programa) o incompletos. Todos los motivos están en castellano; si alguno no lo estuviera, lleva entre paréntesis el detalle técnico original.
 
+## MusicBrainz «está saturado»
+
+MusicBrainz admite una consulta por segundo por cada conexión a internet, y mientras se supera rechaza **todas**, incluidos los reintentos. Por eso, cuando responde que está saturado, Pulso **no reintenta**: bloquea el botón «Buscar por nombre», muestra una cuenta regresiva y lo activa de nuevo cuando termina (lo que MusicBrainz pida, o 15 s, más 2 s de margen; si vuelve a rechazar, la espera se duplica hasta 2 minutos). La cuenta sigue aunque cierres el editor o cambies de canción. Si tu conexión comparte dirección con otras personas, puede ocurrir aunque tú no hagas muchas consultas.
+
+## «Este formato no admite este tipo de etiqueta»
+
+Pulso escribe las etiquetas como ID3, que no se pueden guardar en archivos M4A/MP4 ni OGG/Opus. Si un archivo se llama «.mp3» pero por dentro es de otro de esos formatos, el mensaje lo dice («su audio es M4A/MP4») y te indica la extensión correcta. Se arregla cambiándole la extensión (por ejemplo, de .mp3 a .m4a) y volviendo a editarlo. El archivo se puede reproducir igual mientras tanto.
+
 ## Un MP3 con relleno entre la etiqueta y el audio
 
 Si al guardar etiquetas Pulso dice que hay «N bytes de relleno» entre la etiqueta y el audio, el archivo suena bien pero su estructura no es limpia: en algún momento la etiqueta se redujo y quedó el sobrante. Pulso solo admite hasta 1024 bytes de relleno. Se arregla copiando el audio a un archivo nuevo, sin recodificarlo, con ffmpeg (un programa aparte, ffmpeg.org):

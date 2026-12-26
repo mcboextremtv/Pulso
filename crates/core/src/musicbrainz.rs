@@ -36,36 +36,70 @@ pub fn build_query(artist: &str, title: &str) -> String {
     }
 }
 
+// MusicBrainz limita las consultas por dirección IP (1 por segundo de media) y, mientras se supera,
+// rechaza TODAS (503), también los reintentos. Por eso Pulso no reintenta: espera lo que MusicBrainz
+// indique (o 15 s), más un margen, y mientras tanto el botón queda bloqueado con una cuenta regresiva.
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+
+/// Margen que se suma a la espera antes de volver a consultar.
+const MARGIN_SECS: u64 = 2;
+/// Espera base si MusicBrainz no dice cuánto esperar.
+const DEFAULT_WAIT_SECS: u64 = 15;
+const MAX_WAIT_SECS: u64 = 120;
+static COOLDOWN_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static STRIKES: AtomicU32 = AtomicU32::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Tiempo que falta para poder volver a consultar MusicBrainz (cero si ya se puede).
+pub fn cooldown_remaining() -> Duration {
+    Duration::from_millis(COOLDOWN_UNTIL_MS.load(Relaxed).saturating_sub(now_ms()))
+}
+
+/// Espera tras un rechazo: lo que pida MusicBrainz (o 15 s), duplicada por cada rechazo seguido
+/// (hasta 2 minutos), más el margen de seguridad.
+pub fn cooldown_for(retry_after: Option<u64>, strikes: u32) -> Duration {
+    let base = retry_after.unwrap_or(DEFAULT_WAIT_SECS).max(1);
+    let scaled = base.saturating_mul(1u64 << strikes.min(3)).min(MAX_WAIT_SECS);
+    Duration::from_secs(scaled + MARGIN_SECS)
+}
+
+fn start_cooldown(wait: Duration) {
+    COOLDOWN_UNTIL_MS.store(now_ms() + wait.as_millis() as u64, Relaxed);
+}
+
 /// Busca grabaciones por título (y artista, si se conoce).
 pub fn search(artist: &str, title: &str) -> Result<Vec<Candidate>> {
     if title.trim().is_empty() {
         return Err("escribe al menos el título".into());
     }
+    let remaining = cooldown_remaining();
+    if !remaining.is_zero() {
+        return Err(format!("MusicBrainz pide esperar; podrás volver a consultarlo en {} s", remaining.as_secs() + 1).into());
+    }
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).user_agent(crate::USER_AGENT).build();
     let q = build_query(artist, title);
-    // MusicBrainz responde 503 (o 429) cuando hay demasiadas consultas en su conjunto, aunque Pulso
-    // respete su límite; se reintenta un par de veces respetando el tiempo que ellos indican.
-    let mut attempt = 0u64;
-    let body = loop {
-        wait_turn();
-        match agent.get(URL).query("query", &q).query("fmt", "json").query("limit", "12").call() {
-            Ok(r) => break r.into_string()?,
-            Err(ureq::Error::Status(429 | 503, resp)) => {
-                attempt += 1;
-                if attempt >= 3 {
-                    return Err("MusicBrainz está saturado en este momento (se intentó 3 veces); prueba de nuevo en un minuto".into());
-                }
-                let wait = resp
-                    .header("Retry-After")
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                    .unwrap_or(2 * attempt)
-                    .clamp(1, 8);
-                std::thread::sleep(Duration::from_secs(wait));
-            }
-            Err(ureq::Error::Status(code, _)) => return Err(format!("MusicBrainz respondió con el error {code}").into()),
-            Err(ureq::Error::Transport(t)) => {
-                return Err(format!("no se pudo conectar con MusicBrainz: {}", crate::errors::es_net(&t)).into())
-            }
+    wait_turn();
+    let body = match agent.get(URL).query("query", &q).query("fmt", "json").query("limit", "12").call() {
+        Ok(r) => {
+            STRIKES.store(0, Relaxed);
+            r.into_string()?
+        }
+        Err(ureq::Error::Status(429 | 503, resp)) => {
+            let retry_after = resp.header("Retry-After").and_then(|v| v.trim().parse::<u64>().ok());
+            let wait = cooldown_for(retry_after, STRIKES.fetch_add(1, Relaxed));
+            start_cooldown(wait);
+            crate::log::info(&format!(
+                "MusicBrainz rechazó la consulta (Retry-After: {retry_after:?}); bloqueo de {} s",
+                wait.as_secs()
+            ));
+            return Err(format!("MusicBrainz está saturado en este momento; podrás volver a intentarlo en {} s", wait.as_secs()).into());
+        }
+        Err(ureq::Error::Status(code, _)) => return Err(format!("MusicBrainz respondió con el error {code}").into()),
+        Err(ureq::Error::Transport(t)) => {
+            return Err(format!("no se pudo conectar con MusicBrainz: {}", crate::errors::es_net(&t)).into())
         }
     };
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "respuesta inesperada de MusicBrainz")?;
@@ -156,5 +190,21 @@ mod tests {
         assert_eq!(c[0].score, 1.0);
         assert_eq!(c[1].artist, "Rocío Dúrcal & Otra");
         assert_eq!(c[1].line2(), "Single suelto  ·  2001  ·  88 %  ·  por nombre");
+    }
+
+    #[test]
+    fn cooldown_follows_what_musicbrainz_asks_plus_a_margin() {
+        let secs = |d: Duration| d.as_secs();
+        assert_eq!(secs(cooldown_for(Some(5), 0)), 7); // lo que piden + 2 s de margen
+        assert_eq!(secs(cooldown_for(None, 0)), 17); // sin indicación: 15 s + 2 s
+        assert_eq!(secs(cooldown_for(None, 1)), 32); // el segundo rechazo seguido duplica
+        assert_eq!(secs(cooldown_for(None, 9)), 122); // con tope de 2 minutos + margen
+        // El bloqueo es global (sobrevive a cerrar el diálogo) y se descuenta con el tiempo.
+        start_cooldown(Duration::from_secs(30));
+        let left = cooldown_remaining();
+        assert!(left > Duration::from_secs(28) && left <= Duration::from_secs(30), "{left:?}");
+        assert!(search("A", "B").unwrap_err().to_string().contains("podrás volver a consultarlo"));
+        start_cooldown(Duration::ZERO);
+        assert!(cooldown_remaining().is_zero());
     }
 }

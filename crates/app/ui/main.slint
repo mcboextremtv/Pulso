@@ -37,12 +37,14 @@ component IconButton inherits Rectangle {
 component TextButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
+    in property <bool> enabled: true;
     callback clicked;
     height: 30px;
     border-radius: 6px;
-    background: root.primary ? (ta.has-hover ? #3b82f6 : #2f6fe0) : (ta.has-hover ? #ffffff2e : #ffffff14);
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: root.primary ? (ta.has-hover && root.enabled ? #3b82f6 : #2f6fe0) : (ta.has-hover && root.enabled ? #ffffff2e : #ffffff14);
     Text { text: root.label; color: #ffffff; font-size: 12px; overflow: elide; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
 // Botón cuadrado de esquinas redondeadas: el mismo tamaño y diseño en toda la aplicación.
@@ -253,6 +255,7 @@ export component MainWindow inherits Window {
     in-out property <string> rename-status: "";
     in-out property <string> rename-undo-label: "";
     in-out property <[RenameRow]> rename-rows: [];
+    in-out property <int> name-wait: 0;               // segundos que faltan para poder volver a buscar por nombre
     in-out property <bool> compact: false;
     in-out property <int> web-site: 0;               // sitio de «Buscar en la web» (letras)          // vista compacta: título y, debajo, los demás datos
     in-out property <string> hint: "";               // nombre del botón sobre el que está el ratón
@@ -311,6 +314,7 @@ export component MainWindow inherits Window {
     callback header-clicked(string);
     callback toggle-group();
     callback toggle-compact();
+    callback reveal-tag-file();
     callback toggle-show-rename();
     callback open-rename();
     callback rename-apply();
@@ -891,7 +895,12 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 10px;
                     TextButton { label: "Identificar por sonido"; width: 170px; clicked => { root.identify-track(); } }
-                    TextButton { label: "Buscar por nombre"; width: 150px; clicked => { root.search-by-name(); } }
+                    TextButton {
+                        label: root.name-wait > 0 ? "Buscar por nombre (" + root.name-wait + " s)" : "Buscar por nombre";
+                        width: 190px;
+                        enabled: root.name-wait <= 0;
+                        clicked => { root.search-by-name(); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Text { text: root.tags-status; color: #f59e0b; font-size: 12px; wrap: word-wrap; visible: root.tags-status != ""; }
@@ -924,6 +933,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     TextButton { label: "Guardar en el archivo"; primary: true; clicked => { root.save-tags(root.tags-title, root.tags-artist, root.tags-album); } }
+                    TextButton { label: "Mostrar en la carpeta"; width: 170px; clicked => { root.reveal-tag-file(); } }
                     TextButton { label: "Cancelar"; clicked => { root.tags-open = false; } }
                 }
             }

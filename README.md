@@ -6,6 +6,14 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.11.0
+- **MusicBrainz:** al responder «saturado», el botón «Buscar por nombre» se bloquea con una cuenta regresiva (lo que MusicBrainz pida o 15 s, más 2 s de margen; se duplica si vuelve a rechazar, hasta 2 min). Ya no hay reintentos automáticos: MusicBrainz rechaza todo mientras se supera su límite, y reintentar lo alarga. La cuenta es global: sigue aunque se cierre el editor o se cambie de canción.
+- **Editor de etiquetas:** botón «Mostrar en la carpeta» (abre el Explorador con el archivo seleccionado).
+
+## Entrega 1.10.1 (correcciones)
+- **«No admite ese tipo de etiqueta»:** ahora el mensaje indica el formato real del archivo (M4A/MP4, OGG…) y la extensión que le corresponde; el registro anota también qué hay tras la etiqueta ID3.
+- **Renombrado:** plurales correctos en el resumen y sin guion sobrante al final del nombre.
+
 ## Entrega 1.10.0
 - **Renombrar archivos de la carpeta abierta:** botón junto al engranaje (se activa en Ajustes → Renombrar archivos). Formato «Artista - Título.ext»; vista previa antes de aplicar; repetidos con «002», «003»…; nunca sobrescribe; renombra también la letra guardada; actualiza biblioteca y listas; registro `renombrados.txt` y «Deshacer el último lote». Solo archivos de esa carpeta (no subcarpetas); omite los que no tienen artista o título útiles y la canción que suena.
 - **Audio:** el cambio del dispositivo predeterminado se detecta cada 0,5 s (antes 2 s), para acortar el silencio al conectar o desconectar audífonos.

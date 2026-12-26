@@ -664,12 +664,49 @@ fn read_head(path: &Path) -> Vec<u8> {
     }
 }
 
+/// Extensión que le corresponde a un formato detectado por `sniff_format`.
+pub fn extension_for(format: &str) -> Option<&'static str> {
+    match format {
+        "M4A/MP4" => Some("m4a"),
+        "FLAC" => Some("flac"),
+        "OGG" => Some("ogg"),
+        "WAV" => Some("wav"),
+        "AAC (ADTS)" => Some("aac"),
+        f if f.starts_with("MP3") => Some("mp3"),
+        _ => None,
+    }
+}
+
+/// Formato del audio que hay tras las etiquetas ID3 del principio (o desde el principio si no hay).
+/// Sirve para descubrir, por ejemplo, un M4A guardado como «.mp3» aunque empiece con una etiqueta ID3.
+pub fn sniff_after_id3(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 128 * 1024];
+    let n = fs::File::open(path).and_then(|mut f| f.read(&mut buf)).ok()?;
+    let buf = &buf[..n];
+    let mut pos = 0usize;
+    while pos + 10 <= buf.len() && &buf[pos..pos + 3] == b"ID3" {
+        let size = buf[pos + 6..pos + 10].iter().fold(0usize, |a, b| (a << 7) | (*b & 0x7F) as usize);
+        let footer = if buf[pos + 5] & 0x10 != 0 { 10 } else { 0 };
+        pos += 10 + size + footer;
+    }
+    if pos >= buf.len() {
+        return None;
+    }
+    sniff_format(&buf[pos..buf.len().min(pos + 16)])
+}
+
 /// Descripción para el registro: extensión, formato aparente y primeros bytes.
 pub fn describe_head(path: &Path) -> String {
     let head = read_head(path);
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let hex: Vec<String> = head.iter().map(|b| format!("{b:02X}")).collect();
-    format!("extensión .{ext}, parece {}, primeros bytes: {}", sniff_format(&head).unwrap_or("desconocido"), hex.join(" "))
+    format!(
+        "extensión .{ext}, parece {}, tras la etiqueta ID3 hay {}, primeros bytes: {}",
+        sniff_format(&head).unwrap_or("desconocido"),
+        sniff_after_id3(path).unwrap_or("algo desconocido"),
+        hex.join(" ")
+    )
 }
 
 /// Cuánto relleno tolera la biblioteca de etiquetas entre la etiqueta ID3 y el primer fragmento de audio.
@@ -767,11 +804,21 @@ fn format_matches_extension(seen: &str, ext: &str) -> Option<bool> {
 
 /// Causa, en castellano, de que no se puedan escribir etiquetas en un archivo.
 pub fn save_failure_reason(path: &Path, err: &str) -> String {
-    if !err.contains("No format could be determined") {
+    let unsupported = err.contains("does not support it");
+    if !err.contains("No format could be determined") && !unsupported {
         return crate::errors::es_tags(err);
     }
     let head = read_head(path);
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if unsupported {
+        // La etiqueta ID3 no se puede escribir en M4A/MP4 ni OGG/Opus: casi siempre es un archivo con la extensión equivocada.
+        return match sniff_after_id3(path) {
+            Some(f) if format_matches_extension(f, &ext) == Some(false) => format!(
+                "el archivo se llama «.{ext}» pero su audio es {f}, un formato que no admite este tipo de etiqueta"
+            ),
+            _ => format!("el archivo es «.{ext}», pero su contenido es de un formato que no admite este tipo de etiqueta"),
+        };
+    }
     match sniff_format(&head) {
         // El contenido es de otro formato que el que dice la extensión.
         Some(f) if format_matches_extension(f, &ext) == Some(false) => {
@@ -799,18 +846,21 @@ pub fn save_failure_reason(path: &Path, err: &str) -> String {
 /// Mensaje comprensible cuando no se pueden escribir etiquetas en un archivo.
 pub fn explain_save_error(path: &Path, err: &str) -> String {
     let reason = save_failure_reason(path, err);
-    if err.contains("No format could be determined") {
-        format!(
-            "No se pudieron guardar las etiquetas: {reason}. Se puede reproducir, pero no se pueden escribir etiquetas en él. {}",
-            if reason.contains("bytes de relleno") {
-                "Solución: recorta ese relleno con otro programa (por ejemplo ffmpeg; ver Ayuda → Solución de problemas) y vuelve a editarlas aquí."
-            } else {
-                "Solución: quítale las etiquetas con otro programa y vuelve a editarlas aquí."
-            }
-        )
-    } else {
-        format!("No se pudo guardar: {reason}")
+    if !(err.contains("No format could be determined") || err.contains("does not support it")) {
+        return format!("No se pudo guardar: {reason}");
     }
+    let real_ext = sniff_after_id3(path).and_then(extension_for);
+    let current = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let advice = if reason.contains("bytes de relleno") {
+        "Solución: recorta ese relleno con otro programa (por ejemplo ffmpeg; ver Ayuda → Solución de problemas) y vuelve a editarlas aquí.".to_string()
+    } else if let Some(ext) = real_ext.filter(|e| *e != current && reason.contains("su audio es")) {
+        format!("Solución: cámbiale la extensión a «.{ext}» (la de su formato real) y vuelve a editarlo.")
+    } else {
+        "Solución: quítale las etiquetas con otro programa y vuelve a editarlas aquí.".to_string()
+    };
+    format!(
+        "No se pudieron guardar las etiquetas: {reason}. Se puede reproducir, pero no se pueden escribir etiquetas en él. {advice}"
+    )
 }
 
 /// Motivo de un fallo de lectura. Si el contenido no corresponde a la extensión (un M4A guardado como
@@ -1302,5 +1352,31 @@ mod tests {
             .unwrap();
         assert_eq!(lib.find_by_path("d:\\música\\a.MP3").unwrap().unwrap().title, "T");
         assert!(lib.find_by_path("D:\\otra.mp3").unwrap().is_none());
+    }
+
+    #[test]
+    fn explains_a_container_that_does_not_accept_id3_tags() {
+        let dir = std::env::temp_dir().join(format!("pulso-unsup-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // «.mp3» que por dentro es M4A: sin etiqueta ID3 y con ella por delante.
+        let plain = dir.join("a.mp3");
+        fs::write(&plain, b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00").unwrap();
+        let mut with_tag = b"ID3\x03\x00\x00\x00\x00\x00\x04abcd".to_vec();
+        with_tag.extend(b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00");
+        let tagged = dir.join("b.mp3");
+        fs::write(&tagged, &with_tag).unwrap();
+        let err = "Attempted to write a tag to a format that does not support it";
+        for f in [&plain, &tagged] {
+            assert_eq!(sniff_after_id3(f), Some("M4A/MP4"));
+            let m = explain_save_error(f, err);
+            assert!(m.contains("su audio es M4A/MP4") && m.contains("«.m4a»") && m.contains("Solución"), "{m}");
+        }
+        // Si el contenido es del formato que dice la extensión, no se acusa a la extensión.
+        let wav = dir.join("c.wav");
+        fs::write(&wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        assert!(!explain_save_error(&wav, err).contains("su audio es"));
+        assert_eq!(extension_for("M4A/MP4"), Some("m4a"));
+        assert_eq!(extension_for("MP3 (con etiqueta ID3)"), Some("mp3"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

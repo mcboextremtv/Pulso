@@ -493,12 +493,13 @@ fn rename_summary(plan: &pulso_core::rename::RenamePlan) -> String {
         format!("Se renombrarán {n} archivo(s) como «Artista - Título».")
     };
     if suffixed > 0 {
+        let (lleva, esos) = if suffixed == 1 { ("lleva", "ese archivo") } else { ("llevan", "esos archivos") };
         s.push_str(&format!(
-            " {suffixed} llevan «002», «003»… porque ese nombre ya estaba en uso (en naranja): si de verdad son distintos (en vivo, instrumental…) déjalos así; si son repetidos, puedes borrar uno."
+            " {suffixed} {lleva} «002», «003»… porque ese nombre ya estaba en uso (en naranja): si de verdad son distintos (en vivo, instrumental…) deja {esos} así; si son repetidos, puedes borrar uno."
         ));
     }
     if plan.unchanged > 0 {
-        s.push_str(&format!(" {} ya tienen el nombre correcto.", plan.unchanged));
+        s.push_str(&format!(" {} ya {} el nombre correcto.", plan.unchanged, if plan.unchanged == 1 { "tiene" } else { "tienen" }));
     }
     if !plan.skipped.is_empty() {
         let mut reasons: Vec<(String, usize)> = Vec::new();
@@ -537,6 +538,21 @@ fn run_renames(pairs: &[(PathBuf, PathBuf)], dir: &Path, log_batch: bool) -> (us
     log::info(&format!("renombrado en {}: {} hechos, {} con error", dir.display(), res.done.len(), res.failed.len()));
     let first = res.failed.first().map(|(p, why)| format!("{}: {why}", file_name_of(p))).unwrap_or_default();
     (res.done.len(), res.failed.len(), first)
+}
+
+/// Abre el Explorador de Windows con el archivo ya seleccionado (en otros sistemas, abre su carpeta).
+fn reveal_in_folder(path: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{path}\"")).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = Path::new(path).parent() {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
 }
 
 fn secs(ms: u64) -> String {
@@ -1848,11 +1864,22 @@ fn main() {
             });
         }
     });
+    ui.on_reveal_tag_file({
+        let st = st.clone();
+        move || {
+            if let Some(tr) = st.lock_safe().tags_track.clone() {
+                reveal_in_folder(&tr.path);
+            }
+        }
+    });
     ui.on_search_by_name({
         let (w, st) = (ui.as_weak(), st.clone());
         move || {
             let Some(ui) = w.upgrade() else { return };
             let Some(tr) = st.lock_safe().tags_track.clone() else { return };
+            if !musicbrainz::cooldown_remaining().is_zero() {
+                return; // el botón está bloqueado hasta que termine la cuenta regresiva
+            }
             // Se usan los datos que ves en los campos (puedes corregirlos antes de buscar).
             let (mut artist, mut title) = (ui.get_tags_artist().to_string(), ui.get_tags_title().to_string());
             if artist.trim().is_empty() {
@@ -2111,6 +2138,8 @@ fn main() {
             let s = p.status();
             {
                 let mut g = st.lock_safe();
+                let wait = musicbrainz::cooldown_remaining();
+                ui.set_name_wait(if wait.is_zero() { 0 } else { ((wait.as_millis() + 999) / 1000) as i32 });
                 if let Some(e) = &s.error {
                     ui.set_status_text(e.clone().into());
                     g.audio_error = true;

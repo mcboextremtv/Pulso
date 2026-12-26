@@ -36,10 +36,13 @@ pub struct RenamePlan {
 /// Cambia por «-» lo que Windows no admite en un nombre de archivo, junta espacios repetidos y
 /// quita espacios y puntos de los extremos.
 pub fn sanitize(s: &str) -> String {
+    // Lo prohibido se marca primero; así un guion que quedaría al principio o al final (por ejemplo,
+    // de un «?» final) se quita en lugar de dejarse como parte del nombre.
+    const MARK: char = '\u{1}';
     let replaced: String =
-        s.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
+        s.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { MARK } else { c }).collect();
     let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.trim_matches(|c| c == ' ' || c == '.').to_string()
+    collapsed.trim_matches(|c| c == ' ' || c == '.' || c == MARK).replace(MARK, "-")
 }
 
 /// «Artista - Título» a partir de las etiquetas; `None` si falta alguno o el artista no sirve («09»…).
@@ -342,7 +345,8 @@ mod tests {
         assert_eq!(sanitize("  Hola   mundo. "), "Hola mundo");
         assert_eq!(sanitize("a<b>c|d"), "a-b-c-d");
         assert_eq!(sanitize("AC/DC"), "AC-DC");
-        assert_eq!(target_stem("Adele", "Hello?"), Some("Adele - Hello-".into()));
+        assert_eq!(target_stem("Adele", "Hello?"), Some("Adele - Hello".into()));
+        assert_eq!(sanitize("Back: In Black?"), "Back- In Black");
         assert_eq!(target_stem("09", "Tema"), None); // artista inútil
         assert_eq!(target_stem("", "Tema"), None);
         assert_eq!(target_stem("Alguien", " . "), None);

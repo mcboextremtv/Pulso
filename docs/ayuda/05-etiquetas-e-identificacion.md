@@ -6,7 +6,7 @@ El lápiz de cada fila abre el editor de **título, artista y álbum**. **Guarda
 
 Si el artista de la etiqueta no sirve (está vacío, son solo números como «09» o dice «<Desconocido>»), Pulso sugiere el nombre de la carpeta del artista, a la vista y avisándote, para que lo revises antes de guardar. Nunca se guarda nada sin que pulses **Guardar en el archivo**.
 
-Si no se pueden guardar los cambios, el mensaje explica la causa. Hay dos casos frecuentes: un archivo cuya extensión no corresponde a su contenido (por ejemplo, un M4A guardado como «.mp3») o un archivo que sí empieza como un MP3 pero cuya etiqueta o cabecera está dañada. En ambos se puede reproducir, pero no escribir etiquetas en él; la solución suele ser quitarle las etiquetas con otro programa y volver a editarlas aquí. Ese archivo queda anotado en la lista de archivos con problemas, y en el registro Pulso anota lo que encontró dentro.
+Si no se pueden guardar los cambios, el mensaje explica la causa. Hay dos casos frecuentes: un archivo cuya extensión no corresponde a su contenido (por ejemplo, un M4A guardado como «.mp3») o un archivo que sí empieza como un MP3 pero cuya etiqueta o cabecera está dañada. En ambos se puede reproducir, pero no escribir etiquetas en él; la solución suele ser quitarle las etiquetas con otro programa y volver a editarlas aquí. El botón **Mostrar en la carpeta** del editor abre el Explorador con ese archivo ya seleccionado, para que puedas corregirlo (por ejemplo, cambiarle la extensión). Ese archivo queda anotado en la lista de archivos con problemas, y en el registro Pulso anota lo que encontró dentro.
 
 ## Identificar una canción
 
