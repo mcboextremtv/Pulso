@@ -1983,8 +1983,10 @@ fn main() {
         move || {
             let Some(ui) = w.upgrade() else { return };
             let Some(tr) = st.lock_safe().tags_track.clone() else { return };
-            if !musicbrainz::cooldown_remaining().is_zero() {
-                return; // el botón está bloqueado hasta que termine la cuenta regresiva
+            // Bloqueado mientras hay una búsqueda en curso (un doble clic enviaría dos consultas casi a la vez,
+            // algo que MusicBrainz castiga) y hasta que termine la cuenta regresiva.
+            if ui.get_name_searching() || !musicbrainz::cooldown_remaining().is_zero() {
+                return;
             }
             // Se usan los datos que ves en los campos (puedes corregirlos antes de buscar).
             let (mut artist, mut title) = (ui.get_tags_artist().to_string(), ui.get_tags_title().to_string());
@@ -2000,6 +2002,7 @@ fn main() {
             }
             ui.set_tags_candidates(model(vec![]));
             ui.set_tags_status("Buscando por nombre en MusicBrainz…".into());
+            ui.set_name_searching(true);
             let (weak, st) = (w.clone(), st.clone());
             thread::spawn(move || {
                 let res = musicbrainz::search(&artist, &title);
@@ -2007,6 +2010,7 @@ fn main() {
                     Ok(list) => log::info(&format!("búsqueda por nombre «{artist}» / «{title}»: {} resultados", list.len())),
                     Err(e) => log::error(&format!("búsqueda por nombre «{artist}» / «{title}» falló: {e}")),
                 }
+                let weak_done = weak.clone();
                 present_candidates(
                     weak,
                     st,
@@ -2015,6 +2019,7 @@ fn main() {
                     "MusicBrainz no encontró nada con ese título y artista. Corrígelos arriba y vuelve a probar.".into(),
                     "Resultados por nombre: elige la que corresponde; luego revisa y guarda.",
                 );
+                let _ = weak_done.upgrade_in_event_loop(|ui| ui.set_name_searching(false));
             });
         }
     });

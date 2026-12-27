@@ -21,7 +21,7 @@ Mira **archivos-con-problemas.txt** en la carpeta de datos. El motivo es el mens
 
 ## MusicBrainz «está saturado»
 
-MusicBrainz admite una consulta por segundo por cada conexión a internet, y mientras se supera rechaza **todas**, incluidos los reintentos. Por eso, cuando responde que está saturado, Pulso **no reintenta**: bloquea el botón «Buscar por nombre», muestra una cuenta regresiva y lo activa de nuevo cuando termina (lo que MusicBrainz pida, o 15 s, más 2 s de margen; si vuelve a rechazar, la espera se duplica hasta 2 minutos). La cuenta sigue aunque cierres el editor o cambies de canción. Si tu conexión comparte dirección con otras personas, puede ocurrir aunque tú no hagas muchas consultas.
+MusicBrainz admite una consulta por segundo por cada conexión a internet, y mientras se supera rechaza **todas**, incluidos los reintentos. Por eso, cuando responde que está saturado, Pulso **no reintenta**: bloquea el botón «Buscar por nombre», muestra una cuenta regresiva y lo activa de nuevo cuando termina (lo que MusicBrainz pida, con un mínimo de 10 s, más 2 s de margen; si vuelve a rechazar, la espera se duplica hasta 2 minutos). El botón también queda bloqueado mientras una búsqueda está en curso, para que un doble clic no envíe dos consultas a la vez. La cuenta sigue aunque cierres el editor o cambies de canción. Si tu conexión comparte dirección con otras personas, puede ocurrir aunque tú no hagas muchas consultas.
 
 ## «Este formato no admite este tipo de etiqueta»
 

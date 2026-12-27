@@ -255,6 +255,7 @@ export component MainWindow inherits Window {
     in-out property <string> rename-status: "";
     in-out property <string> rename-undo-label: "";
     in-out property <[RenameRow]> rename-rows: [];
+    in-out property <bool> name-searching: false;     // hay una búsqueda por nombre en curso
     in-out property <int> name-wait: 0;               // segundos que faltan para poder volver a buscar por nombre
     in-out property <bool> compact: false;
     in-out property <int> web-site: 0;               // sitio de «Buscar en la web» (letras)          // vista compacta: título y, debajo, los demás datos
@@ -920,9 +921,9 @@ export component MainWindow inherits Window {
                     spacing: 10px;
                     TextButton { label: "Identificar por sonido"; width: 170px; clicked => { root.identify-track(); } }
                     TextButton {
-                        label: root.name-wait > 0 ? "Buscar por nombre (" + root.name-wait + " s)" : "Buscar por nombre";
+                        label: root.name-searching ? "Buscando…" : (root.name-wait > 0 ? "Buscar por nombre (" + root.name-wait + " s)" : "Buscar por nombre");
                         width: 190px;
-                        enabled: root.name-wait <= 0;
+                        enabled: root.name-wait <= 0 && !root.name-searching;
                         clicked => { root.search-by-name(); }
                     }
                     Rectangle { horizontal-stretch: 1; }

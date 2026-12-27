@@ -20,6 +20,7 @@ const TAGS: &[(&str, &str)] = &[
     ("Something went wrong in the MPEG file", "el archivo MP3 tiene un problema interno"),
     ("does not support it", "este formato no admite ese tipo de etiqueta"),
     ("MP4 Atom", "la estructura del archivo M4A/MP4 está dañada"),
+    ("failed to fill whole buffer", "el archivo está incompleto: la etiqueta declara más datos de los que hay"),
     ("unexpected EOF", "el archivo está incompleto"),
     ("end of file", "el archivo está incompleto"),
 ];
@@ -78,6 +79,7 @@ mod tests {
             ("Aac: File contains an invalid sample frequency index", "frecuencia de muestreo"),
             ("Wav: WAV file doesn't contain a RIFF chunk", "RIFF"),
             ("No format could be determined from the provided file", "no se reconoce el formato"),
+            ("failed to fill whole buffer", "incompleto"),
         ] {
             let es = es_tags(en);
             assert!(es.contains(must), "{en} → {es}");

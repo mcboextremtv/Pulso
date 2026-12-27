@@ -45,6 +45,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 const MARGIN_SECS: u64 = 2;
 /// Espera base si MusicBrainz no dice cuánto esperar.
 const DEFAULT_WAIT_SECS: u64 = 15;
+/// Espera mínima aunque MusicBrainz pida menos: en la práctica su «Retry-After: 1» no basta para que vuelva a aceptar
+/// consultas (con 24 de 32 rechazadas tras esperar 3 a 10 s, según el registro real).
+const MIN_WAIT_SECS: u64 = 10;
 const MAX_WAIT_SECS: u64 = 120;
 static COOLDOWN_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static STRIKES: AtomicU32 = AtomicU32::new(0);
@@ -61,7 +64,7 @@ pub fn cooldown_remaining() -> Duration {
 /// Espera tras un rechazo: lo que pida MusicBrainz (o 15 s), duplicada por cada rechazo seguido
 /// (hasta 2 minutos), más el margen de seguridad.
 pub fn cooldown_for(retry_after: Option<u64>, strikes: u32) -> Duration {
-    let base = retry_after.unwrap_or(DEFAULT_WAIT_SECS).max(1);
+    let base = retry_after.unwrap_or(DEFAULT_WAIT_SECS).max(MIN_WAIT_SECS);
     let scaled = base.saturating_mul(1u64 << strikes.min(3)).min(MAX_WAIT_SECS);
     Duration::from_secs(scaled + MARGIN_SECS)
 }
@@ -195,7 +198,10 @@ mod tests {
     #[test]
     fn cooldown_follows_what_musicbrainz_asks_plus_a_margin() {
         let secs = |d: Duration| d.as_secs();
-        assert_eq!(secs(cooldown_for(Some(5), 0)), 7); // lo que piden + 2 s de margen
+        assert_eq!(secs(cooldown_for(Some(30), 0)), 32); // lo que piden + 2 s de margen
+        assert_eq!(secs(cooldown_for(Some(1), 0)), 12); // piden 1 s, pero se espera al menos 10 s + margen
+        assert_eq!(secs(cooldown_for(Some(1), 1)), 22); // y se duplica si vuelve a rechazar
+        assert_eq!(secs(cooldown_for(Some(1), 3)), 82);
         assert_eq!(secs(cooldown_for(None, 0)), 17); // sin indicación: 15 s + 2 s
         assert_eq!(secs(cooldown_for(None, 1)), 32); // el segundo rechazo seguido duplica
         assert_eq!(secs(cooldown_for(None, 9)), 122); // con tope de 2 minutos + margen
