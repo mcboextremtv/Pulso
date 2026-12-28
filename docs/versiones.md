@@ -13,6 +13,7 @@ Las versiones anteriores a la 1.8.0 mostraban 0.x.0, que correspondía a las ent
 
 ## Historial
 
+- **1.12.2** (correcciones): «Buscar por nombre» reintenta solo hasta 5 veces con pausas de 3 s cuando MusicBrainz rechaza la consulta (su propio personal recomienda reintentar al ritmo normal: los 503 vienen de su límite global y de su servidor de búsqueda sobrecargado, no de la conexión del usuario) y solo si siguen rechazando bloquea el botón 12, 22 o 32 s con cuenta regresiva (antes llegaba a 82 s sin ayudar); el registro anota la respuesta completa del rechazo para diagnosticar; «out of bounds» en la identificación por sonido se traduce.
 - **1.12.1** (correcciones): «Buscar por nombre» espera al menos 10 s (más 2 s de margen) tras un rechazo de MusicBrainz, porque su «Retry-After: 1» resultó insuficiente en la práctica, y queda bloqueado mientras hay una búsqueda en curso (un doble clic mandaba dos consultas a la vez); el error «failed to fill whole buffer» de archivos incompletos se traduce.
 - **1.12.0**: el árbol de carpetas empieza **contraído** y tiene flechas para expandir y contraer cada carpeta con subcarpetas; Pulso recuerda la última carpeta abierta y al iniciar despliega solo la rama que lleva hasta ella.
 - **1.11.0**: «Buscar por nombre» se bloquea con una cuenta regresiva cuando MusicBrainz responde que está saturado (espera lo que piden más 2 s, sin reintentos que alarguen el bloqueo; la cuenta sigue aunque se cierre el editor o se cambie de canción); botón «Mostrar en la carpeta» en el editor de etiquetas.

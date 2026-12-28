@@ -97,7 +97,7 @@ pub struct Fingerprint {
 /// Calcula la huella (solo lee el archivo; no lo modifica ni lo bloquea).
 pub fn fingerprint(path: &Path) -> Result<Fingerprint> {
     let file = File::open(path)?;
-    let dec = Decoder::try_from(file).map_err(|e| format!("formato no compatible: {e}"))?;
+    let dec = Decoder::try_from(file).map_err(|e| format!("formato no compatible: {}", crate::errors::es_audio(&e.to_string())))?;
     let (rate, channels) = (dec.sample_rate(), dec.channels() as u32);
     let header_secs = dec.total_duration().map(|d| d.as_secs_f64().round() as u32).filter(|s| *s > 0);
     let config = Configuration::default();

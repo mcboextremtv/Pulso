@@ -6,6 +6,10 @@ Reproductor de música libre, rápido y liviano. Sin telemetría, sin publicidad
 - **Interfaz en Slint** (`crates/app`) con renderizador por software: no necesita GPU, drivers ni runtimes externos. Un solo `.exe`.
 - El audio abre el dispositivo solo al reproducir y corre en su propio hilo. La red solo se usa al pedir una letra.
 
+## Entrega 1.12.2 (correcciones)
+- **MusicBrainz:** el registro real mostró que las consultas se rechazan aunque se espere 16 minutos y que acierta a ciertas horas: es la saturación de su servidor de búsqueda, no el ritmo del usuario. Pulso reintenta solo (5 intentos, 3 s de pausa, avisando «reintentando 2 de 5») y, si todo falla, bloquea el botón 12, 22 o 32 s. El registro guarda la respuesta del rechazo (cabeceras y cuerpo) para diagnóstico.
+- **Errores en castellano:** «out of bounds» al identificar por sonido.
+
 ## Entrega 1.12.1 (correcciones)
 - **MusicBrainz:** el registro real mostró 24 de 32 búsquedas rechazadas aunque se esperaba lo que MusicBrainz pide (siempre `Retry-After: 1`). Ahora la espera mínima es de 10 s (+2 s de margen) y se duplica si vuelve a rechazar (hasta 2 min).
 - **Doble clic:** el botón «Buscar por nombre» se bloquea mientras hay una búsqueda en curso.

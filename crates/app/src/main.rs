@@ -2005,7 +2005,12 @@ fn main() {
             ui.set_name_searching(true);
             let (weak, st) = (w.clone(), st.clone());
             thread::spawn(move || {
-                let res = musicbrainz::search(&artist, &title);
+                let progress = weak.clone();
+                let res = musicbrainz::search_with_progress(&artist, &title, move |n, total| {
+                    let _ = progress.upgrade_in_event_loop(move |ui| {
+                        ui.set_tags_status(format!("MusicBrainz está ocupado; reintentando ({n} de {total})…").into());
+                    });
+                });
                 match &res {
                     Ok(list) => log::info(&format!("búsqueda por nombre «{artist}» / «{title}»: {} resultados", list.len())),
                     Err(e) => log::error(&format!("búsqueda por nombre «{artist}» / «{title}» falló: {e}")),

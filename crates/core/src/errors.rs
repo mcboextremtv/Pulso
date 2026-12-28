@@ -58,6 +58,7 @@ pub fn es_audio(msg: &str) -> String {
         ("unsupported", "formato o variante no admitido"),
         ("Unsupported", "formato o variante no admitido"),
         ("end of stream", "el archivo está incompleto"),
+        ("out of bounds", "el archivo tiene datos dañados y no se puede decodificar"),
     ];
     for (needle, es) in AUDIO {
         if msg.contains(needle) {
@@ -87,6 +88,7 @@ mod tests {
         }
         // Lo desconocido conserva el original para no perder datos.
         assert!(es_tags("algo raro").contains("algo raro"));
+        assert_eq!(es_audio("out of bounds"), "el archivo tiene datos dañados y no se puede decodificar");
         assert_eq!(es_audio("The requested device is no longer available. For example, it has been unplugged."),
                    "el dispositivo de audio ya no está disponible (¿se desconectó?)");
     }
