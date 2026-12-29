@@ -1,0 +1,55 @@
+# Reglas de cargo-deny: avisos de seguridad (base RustSec), licencias, fuentes y versiones repetidas.
+# Se ejecuta con el workflow «Seguridad de dependencias» (.github/workflows/seguridad.yml) y también
+# a mano:  cargo deny check
+
+[graph]
+# El producto es el .exe de Windows. Linux solo se usa para las pruebas y arrastra paquetes que nunca llegan
+# al .exe (por ejemplo zbus, de D-Bus), cuyos avisos no afectan a Pulso, así que no se incluye.
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+version = 2
+# Una versión retirada del registro (yanked) también es un problema.
+yanked = "deny"
+# Si algún aviso no aplica a Pulso, se anota aquí con su identificador y el motivo, por ejemplo:
+#   { id = "RUSTSEC-0000-0000", reason = "solo afecta a la función X, que Pulso no usa" }
+ignore = []
+
+[licenses]
+version = 2
+# No avisar de licencias de la lista que ninguna dependencia usa hoy.
+unused-allowed-license = "allow"
+# Licencias admitidas: permisivas, o de copyleft débil/compatible con GPL-3.0-or-later.
+# (Las expresiones «A OR B» valen si al menos una opción está en la lista; Slint se usa con su opción GPL-3.0.)
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+    "LGPL-2.1-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+]
+
+[bans]
+# Las versiones repetidas (hay varias dentro de Slint) solo se avisan: no están bajo nuestro control.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# Solo crates.io: nada de repositorios git ni registros desconocidos.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -2,6 +2,40 @@
 members = ["crates/core", "crates/app"]
 resolver = "2"
 
+# Datos comunes de todos los crates: se cambian aquí, en un solo sitio (antes la versión estaba repetida
+# en cada Cargo.toml y había que acordarse de subir las dos).
+[workspace.package]
+version = "1.12.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+# Estos crates no se publican en crates.io (solo se compilan aquí y en GitHub Actions).
+publish = false
+# La versión de Rust más alta que exige alguna dependencia (Slint 1.18). Se comprueba con:
+#   cargo metadata --format-version 1 | (buscar «rust_version»)
+rust-version = "1.92"
+
+# Versiones de las dependencias, declaradas una sola vez; cada crate las usa con `nombre.workspace = true`.
+[workspace.dependencies]
+pulso-core = { path = "crates/core" }
+rodio = { version = "0.21", default-features = false, features = [
+    "playback",
+    "symphonia-mp3", "symphonia-flac", "symphonia-vorbis", "symphonia-ogg",
+    "symphonia-aac", "symphonia-isomp4", "symphonia-alac", "symphonia-wav", "symphonia-pcm",
+] }
+lofty = "0.22"
+rusqlite = { version = "0.41", features = ["bundled"] }
+ureq = "2"
+serde_json = "1"
+rusty-chromaprint = "0.3"
+# Dos modos de dibujo: femtovg (GPU/OpenGL) y software (sin GPU). Se elige con PULSO_RENDERER.
+slint = { version = "1", default-features = false, features = [
+    "std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software",
+    "software-renderer-systemfonts",
+] }
+slint-build = "1"
+rfd = { version = "0.15", default-features = false }
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
 # LTO completa y una sola unidad de compilación: ejecutable más pequeño y algo más rápido.
@@ -9,8 +43,15 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+debug = false
+# NO usar `panic = "abort"`: Pulso depende de que un fallo en un hilo de trabajo (escaneo, búsqueda,
+# audio…) no cierre la ventana: los bloqueos envenenados se recuperan (`lock_safe`, `into_inner`) y un
+# gancho de pánico anota «FALLO INESPERADO» en el registro. Con `abort` todo eso dejaría de funcionar.
+panic = "unwind"
 
-# Perfil para compilar rápido en equipos con poca RAM mientras desarrollas
+# Perfil para compilar más rápido (sin LTO) mientras desarrollas.
+# Hereda `opt-level = 3` A PROPÓSITO: con menos optimización el decodificador de audio iría más justo y
+# aparecerían cortes que no existen en la versión final, falseando el contador de cortes.
 [profile.fast]
 inherits = "release"
 lto = "off"

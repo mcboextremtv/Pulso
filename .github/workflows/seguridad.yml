@@ -1,0 +1,25 @@
+name: Seguridad de dependencias
+
+# Revisa avisos de seguridad (RustSec), licencias, fuentes y versiones repetidas con cargo-deny.
+# Va aparte del flujo de compilación: un aviso nuevo no impide generar el .exe, pero te llega por correo.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 6 * * 1" # cada lunes (aparecen avisos nuevos aunque el código no cambie)
+  push:
+    paths: ["Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml", "deny.toml", ".github/workflows/seguridad.yml"]
+  pull_request:
+    paths: ["Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml", "deny.toml"]
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo deny check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
